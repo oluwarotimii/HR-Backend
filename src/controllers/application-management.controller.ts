@@ -35,14 +35,7 @@ export const updateApplicationStatus = async (req: Request, res: Response) => {
 
     const currentApplication = currentApplicationRows[0];
 
-    // Check if user is authorized to update application status
-    const isAuthorizedHR = currentUser?.role_id && (currentUser.role_id === 1 || currentUser.role_id === 2); // Assuming role IDs 1 and 2 are admin/HR
-    if (!isAuthorizedHR) {
-      return res.status(403).json({
-        success: false,
-        message: 'Unauthorized to update application status'
-      });
-    }
+    // Route middleware authorizes this action through job_application:update.
 
     // Build update query
     const updateFields = [];
@@ -173,16 +166,7 @@ export const updateApplicationStatus = async (req: Request, res: Response) => {
 export const getAllApplications = async (req: Request, res: Response) => {
   try {
     const { status, job_posting_id, applicant_email, limit = 10, page = 1 } = req.query;
-    const currentUser = (req as any).currentUser;
-
-    // Check if user is authorized to view applications
-    const isAuthorizedHR = currentUser?.role_id && (currentUser.role_id === 1 || currentUser.role_id === 2); // Assuming role IDs 1 and 2 are admin/HR
-    if (!isAuthorizedHR) {
-      return res.status(403).json({
-        success: false,
-        message: 'Unauthorized to view applications'
-      });
-    }
+    // Route middleware authorizes this action through job_application:read.
 
     let query = `
       SELECT ja.*, jp.title as job_title, jp.department_id, d.name as department_name, u.full_name as reviewed_by_name
@@ -291,7 +275,8 @@ export const withdrawApplication = async (req: Request, res: Response) => {
     // Check if user is authorized to withdraw this application
     // Either the applicant themselves or an authorized HR person
     const isApplicant = currentApplication.applicant_email === currentUser?.email;
-    const isAuthorizedHR = currentUser?.role_id && (currentUser.role_id === 1 || currentUser.role_id === 2); // Assuming role IDs 1 and 2 are admin/HR
+    const permissions: string[] = currentUser?.permissions || [];
+    const isAuthorizedHR = permissions.includes('*') || permissions.includes('job_application:update');
 
     if (!isApplicant && !isAuthorizedHR) {
       return res.status(403).json({
@@ -381,14 +366,7 @@ export const addCommentToApplication = async (req: Request, res: Response) => {
       });
     }
 
-    // Check if user is authorized to comment on this application
-    const isAuthorizedHR = currentUser?.role_id && (currentUser.role_id === 1 || currentUser.role_id === 2); // Assuming role IDs 1 and 2 are admin/HR
-    if (!isAuthorizedHR) {
-      return res.status(403).json({
-        success: false,
-        message: 'Unauthorized to comment on this application'
-      });
-    }
+    // Route middleware authorizes this action through job_application:comment.
 
     // Insert the comment
     await pool.execute(
@@ -428,8 +406,6 @@ export const addCommentToApplication = async (req: Request, res: Response) => {
 export const getCommentsForApplication = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const currentUser = (req as any).currentUser;
-
     // Get application
     const [applicationRows]: any = await pool.execute(
       'SELECT * FROM job_applications WHERE id = ?',
@@ -443,18 +419,7 @@ export const getCommentsForApplication = async (req: Request, res: Response) => 
       });
     }
 
-    const application = applicationRows[0];
-
-    // Check if user is authorized to view comments for this application
-    const isApplicant = application.applicant_email === currentUser?.email;
-    const isAuthorizedHR = currentUser?.role_id && (currentUser.role_id === 1 || currentUser.role_id === 2); // Assuming role IDs 1 and 2 are admin/HR
-
-    if (!isApplicant && !isAuthorizedHR) {
-      return res.status(403).json({
-        success: false,
-        message: 'Unauthorized to view comments for this application'
-      });
-    }
+    // This legacy comments feed is HR-only: its contents may include internal feedback.
 
     // Get comments for the application
     const [commentRows]: any = await pool.execute(

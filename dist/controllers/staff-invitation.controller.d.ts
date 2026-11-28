@@ -1,4 +1,12 @@
 import { Request, Response } from 'express';
+export declare function createSingleInvitation(firstName: string, lastName: string, personalEmail: string, phone: string | undefined, roleId: number, branchId: number | undefined, departmentId: number | undefined, adminId: number | undefined): Promise<{
+    success: true;
+    data: any;
+} | {
+    success: false;
+    message: string;
+    code?: string;
+}>;
 export declare const bulkInviteStaff: (req: Request, res: Response) => Promise<Response<any, Record<string, any>>>;
 export declare const inviteStaffMember: (req: Request, res: Response) => Promise<Response<any, Record<string, any>>>;
 export declare const getAvailableRoles: (req: Request, res: Response) => Promise<Response<any, Record<string, any>>>;

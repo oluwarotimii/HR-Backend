@@ -113,7 +113,7 @@ const getJobPostingById = async (req, res) => {
 exports.getJobPostingById = getJobPostingById;
 const createJobPosting = async (req, res) => {
     try {
-        const { title, description, department_id, location, salary_range_min, salary_range_max, employment_type, experience_level, closing_date, start_date, application_deadline } = req.body;
+        const { title, description, department_id, location, salary_range_min, salary_range_max, employment_type, experience_level, closing_date, start_date, application_deadline, job_opening_id, show_salary_range = false } = req.body;
         const postedBy = req.currentUser.id;
         if (!title || !description || !closing_date || !application_deadline) {
             return res.status(400).json({
@@ -136,39 +136,91 @@ const createJobPosting = async (req, res) => {
                 message: 'Application deadline must be on or before the closing date'
             });
         }
-        const [result] = await database_1.pool.execute(`INSERT INTO job_postings 
-       (title, description, department_id, location, salary_range_min, salary_range_max, 
-        employment_type, experience_level, posted_by, closing_date, start_date, 
-        application_deadline, status, is_active) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-            title,
-            description,
-            department_id || null,
-            location || null,
-            salary_range_min || null,
-            salary_range_max || null,
-            employment_type || 'full_time',
-            experience_level || null,
-            postedBy,
-            closing_date,
-            start_date || null,
-            application_deadline,
-            'open',
-            true
-        ]);
-        const jobId = result.insertId;
-        const [jobRows] = await database_1.pool.execute(`SELECT jp.*, d.name as department_name, u.full_name as posted_by_name
-       FROM job_postings jp
-       LEFT JOIN departments d ON jp.department_id = d.id
-       LEFT JOIN users u ON jp.posted_by = u.id
-       WHERE jp.id = ?`, [jobId]);
-        return res.status(201).json({
-            success: true,
-            message: 'Job posting created successfully',
-            data: {
-                jobPosting: jobRows[0]
+        const connection = await database_1.pool.getConnection();
+        let jobId;
+        let openingId;
+        try {
+            await connection.beginTransaction();
+            if (job_opening_id !== undefined && job_opening_id !== null && job_opening_id !== '') {
+                openingId = Number.parseInt(String(job_opening_id), 10);
+                if (!Number.isInteger(openingId) || openingId < 1) {
+                    await connection.rollback();
+                    return res.status(400).json({ success: false, message: 'Invalid job opening ID' });
+                }
+                const [openingRows] = await connection.execute('SELECT id, status FROM job_openings WHERE id = ? FOR UPDATE', [openingId]);
+                if (!openingRows.length) {
+                    await connection.rollback();
+                    return res.status(404).json({ success: false, message: 'Job opening not found' });
+                }
+                if (['filled', 'cancelled', 'archived', 'pending_approval'].includes(openingRows[0].status)) {
+                    await connection.rollback();
+                    return res.status(400).json({ success: false, message: 'This job opening is not available for public posting' });
+                }
+                if (openingRows[0].status === 'draft') {
+                    await connection.execute("UPDATE job_openings SET status = 'open', updated_at = NOW() WHERE id = ?", [openingId]);
+                }
             }
-        });
+            else {
+                const [openingResult] = await connection.execute(`INSERT INTO job_openings
+           (title, description, department_id, location, salary_range_min,
+            salary_range_max, employment_type, experience_level, target_start_date,
+            status, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`, [
+                    title,
+                    description,
+                    department_id || null,
+                    location || null,
+                    salary_range_min || null,
+                    salary_range_max || null,
+                    employment_type || 'full_time',
+                    experience_level || null,
+                    start_date || null,
+                    postedBy,
+                ]);
+                openingId = openingResult.insertId;
+            }
+            const [stageCountRows] = await connection.execute('SELECT COUNT(*) AS total FROM recruitment_stages WHERE job_opening_id = ?', [openingId]);
+            if (Number(stageCountRows[0]?.total) === 0) {
+                const defaults = [
+                    ['Application review', 'review', 1], ['Interview', 'interview', 2],
+                    ['Assessment', 'assessment', 3], ['Reference checks', 'reference', 4], ['Offer', 'offer', 5],
+                ];
+                for (const [stageName, stageType, sortOrder] of defaults) {
+                    await connection.execute('INSERT INTO recruitment_stages (job_opening_id,name,stage_type,sort_order,created_by) VALUES (?,?,?,?,?)', [openingId, stageName, stageType, sortOrder, postedBy]);
+                }
+            }
+            const [result] = await connection.execute(`INSERT INTO job_postings
+         (job_opening_id, title, description, department_id, location, salary_range_min, salary_range_max,
+          employment_type, experience_level, posted_by, closing_date, start_date,
+          application_deadline, status, is_active, show_salary_range)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+                openingId, title, description, department_id || null, location || null,
+                salary_range_min || null, salary_range_max || null, employment_type || 'full_time',
+                experience_level || null, postedBy, closing_date, start_date || null,
+                application_deadline, 'open', true, ['true', '1'].includes(String(show_salary_range).toLowerCase()),
+            ]);
+            jobId = result.insertId;
+            const [jobRows] = await connection.execute(`SELECT jp.*, d.name as department_name, u.full_name as posted_by_name
+         FROM job_postings jp
+         LEFT JOIN departments d ON jp.department_id = d.id
+         LEFT JOIN users u ON jp.posted_by = u.id
+         WHERE jp.id = ?`, [jobId]);
+            await connection.commit();
+            return res.status(201).json({
+                success: true,
+                message: 'Job posting created successfully',
+                data: {
+                    jobPosting: jobRows[0]
+                }
+            });
+        }
+        catch (transactionError) {
+            await connection.rollback();
+            throw transactionError;
+        }
+        finally {
+            connection.release();
+        }
     }
     catch (error) {
         console.error('Error creating job posting:', error);
@@ -182,7 +234,7 @@ exports.createJobPosting = createJobPosting;
 const updateJobPosting = async (req, res) => {
     try {
         const { id } = req.params;
-        const { title, description, department_id, location, salary_range_min, salary_range_max, employment_type, experience_level, closing_date, start_date, application_deadline, status } = req.body;
+        const { title, description, department_id, location, salary_range_min, salary_range_max, employment_type, experience_level, closing_date, start_date, application_deadline, status, show_salary_range } = req.body;
         const [existingRows] = await database_1.pool.execute('SELECT * FROM job_postings WHERE id = ?', [id]);
         if (existingRows.length === 0) {
             return res.status(404).json({
@@ -256,6 +308,10 @@ const updateJobPosting = async (req, res) => {
         if (application_deadline !== undefined) {
             updateFields.push('application_deadline = ?');
             params.push(application_deadline);
+        }
+        if (show_salary_range !== undefined) {
+            updateFields.push('show_salary_range = ?');
+            params.push(['true', '1'].includes(String(show_salary_range).toLowerCase()));
         }
         if (status !== undefined) {
             updateFields.push('status = ?');

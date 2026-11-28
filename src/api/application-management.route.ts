@@ -26,6 +26,6 @@ router.put('/:id/withdraw', withdrawApplication);
 router.post('/:id/comment', checkPermission('job_application:comment'), addCommentToApplication);
 
 // Anyone can view comments for an application (applicant or HR)
-router.get('/:id/comments', getCommentsForApplication);
+router.get('/:id/comments', checkPermission('job_application:read'), getCommentsForApplication);
 
 export default router;

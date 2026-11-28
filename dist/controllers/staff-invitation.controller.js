@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.getInvitationStats = exports.declineInvitation = exports.acceptInvitationLink = exports.acceptInvitation = exports.cancelInvitation = exports.resendInvitation = exports.getPendingInvitations = exports.getAllInvitations = exports.getAvailableDepartments = exports.getAvailableBranches = exports.getAvailableRoles = exports.inviteStaffMember = exports.bulkInviteStaff = void 0;
+exports.createSingleInvitation = createSingleInvitation;
 const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const crypto_1 = __importDefault(require("crypto"));
 const database_1 = require("../config/database");
@@ -143,6 +144,7 @@ async function createSingleInvitation(firstName, lastName, personalEmail, phone,
     return {
         success: true,
         data: {
+            userId,
             email: loginEmail,
             firstName,
             lastName,

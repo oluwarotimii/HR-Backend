@@ -9,6 +9,6 @@ router.put('/:id/status', (0, auth_middleware_1.checkPermission)('job_applicatio
 router.get('/', (0, auth_middleware_1.checkPermission)('job_application:read'), application_management_controller_1.getAllApplications);
 router.put('/:id/withdraw', application_management_controller_1.withdrawApplication);
 router.post('/:id/comment', (0, auth_middleware_1.checkPermission)('job_application:comment'), application_management_controller_1.addCommentToApplication);
-router.get('/:id/comments', application_management_controller_1.getCommentsForApplication);
+router.get('/:id/comments', (0, auth_middleware_1.checkPermission)('job_application:read'), application_management_controller_1.getCommentsForApplication);
 exports.default = router;
 //# sourceMappingURL=application-management.route.js.map

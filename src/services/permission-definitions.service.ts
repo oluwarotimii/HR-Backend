@@ -97,6 +97,10 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
   { key: 'departments:delete', category: 'Department Management', description: 'Delete departments' },
 
   // Job Posting Management Permissions
+  { key: 'job_opening:create', category: 'Recruitment', description: 'Create private internal job openings' },
+  { key: 'job_opening:read', category: 'Recruitment', description: 'View internal job openings' },
+  { key: 'job_opening:update', category: 'Recruitment', description: 'Update and manage internal job openings' },
+  { key: 'job_opening:delete', category: 'Recruitment', description: 'Archive internal job openings' },
   { key: 'job_posting:create', category: 'Job Posting Management', description: 'Create job postings' },
   { key: 'job_posting:read', category: 'Job Posting Management', description: 'View job postings' },
   { key: 'job_posting:update', category: 'Job Posting Management', description: 'Update job postings' },
@@ -108,6 +112,7 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
   { key: 'job_application:update', category: 'Job Application Management', description: 'Update job applications' },
   { key: 'job_application:delete', category: 'Job Application Management', description: 'Delete job applications' },
   { key: 'job_application:comment', category: 'Job Application Management', description: 'Comment on job applications' },
+  { key: 'job_application:email', category: 'Job Application Management', description: 'Send email to candidates' },
 
   // Document Management Permissions
   { key: 'documents:upload', category: 'Document Management', description: 'Upload documents' },

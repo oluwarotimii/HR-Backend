@@ -23,13 +23,6 @@ const updateApplicationStatus = async (req, res) => {
             });
         }
         const currentApplication = currentApplicationRows[0];
-        const isAuthorizedHR = currentUser?.role_id && (currentUser.role_id === 1 || currentUser.role_id === 2);
-        if (!isAuthorizedHR) {
-            return res.status(403).json({
-                success: false,
-                message: 'Unauthorized to update application status'
-            });
-        }
         const updateFields = [];
         const params = [];
         updateFields.push('application_status = ?');
@@ -123,14 +116,6 @@ exports.updateApplicationStatus = updateApplicationStatus;
 const getAllApplications = async (req, res) => {
     try {
         const { status, job_posting_id, applicant_email, limit = 10, page = 1 } = req.query;
-        const currentUser = req.currentUser;
-        const isAuthorizedHR = currentUser?.role_id && (currentUser.role_id === 1 || currentUser.role_id === 2);
-        if (!isAuthorizedHR) {
-            return res.status(403).json({
-                success: false,
-                message: 'Unauthorized to view applications'
-            });
-        }
         let query = `
       SELECT ja.*, jp.title as job_title, jp.department_id, d.name as department_name, u.full_name as reviewed_by_name
       FROM job_applications ja
@@ -212,7 +197,8 @@ const withdrawApplication = async (req, res) => {
         }
         const currentApplication = currentApplicationRows[0];
         const isApplicant = currentApplication.applicant_email === currentUser?.email;
-        const isAuthorizedHR = currentUser?.role_id && (currentUser.role_id === 1 || currentUser.role_id === 2);
+        const permissions = currentUser?.permissions || [];
+        const isAuthorizedHR = permissions.includes('*') || permissions.includes('job_application:update');
         if (!isApplicant && !isAuthorizedHR) {
             return res.status(403).json({
                 success: false,
@@ -272,13 +258,6 @@ const addCommentToApplication = async (req, res) => {
                 message: 'Application not found'
             });
         }
-        const isAuthorizedHR = currentUser?.role_id && (currentUser.role_id === 1 || currentUser.role_id === 2);
-        if (!isAuthorizedHR) {
-            return res.status(403).json({
-                success: false,
-                message: 'Unauthorized to comment on this application'
-            });
-        }
         await database_1.pool.execute('INSERT INTO application_comments (job_application_id, commented_by, comment) VALUES (?, ?, ?)', [id, currentUser.id, comment]);
         const [commentRows] = await database_1.pool.execute(`SELECT ac.*, u.full_name as commented_by_name
        FROM application_comments ac
@@ -305,21 +284,11 @@ exports.addCommentToApplication = addCommentToApplication;
 const getCommentsForApplication = async (req, res) => {
     try {
         const { id } = req.params;
-        const currentUser = req.currentUser;
         const [applicationRows] = await database_1.pool.execute('SELECT * FROM job_applications WHERE id = ?', [id]);
         if (applicationRows.length === 0) {
             return res.status(404).json({
                 success: false,
                 message: 'Application not found'
-            });
-        }
-        const application = applicationRows[0];
-        const isApplicant = application.applicant_email === currentUser?.email;
-        const isAuthorizedHR = currentUser?.role_id && (currentUser.role_id === 1 || currentUser.role_id === 2);
-        if (!isApplicant && !isAuthorizedHR) {
-            return res.status(403).json({
-                success: false,
-                message: 'Unauthorized to view comments for this application'
             });
         }
         const [commentRows] = await database_1.pool.execute(`SELECT ac.*, u.full_name as commented_by_name

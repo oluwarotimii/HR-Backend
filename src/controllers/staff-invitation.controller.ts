@@ -13,7 +13,7 @@ const generateInvitationToken = (): string => {
 };
 
 // Internal: core invitation creation logic (shared by single and bulk invite)
-async function createSingleInvitation(
+export async function createSingleInvitation(
   firstName: string,
   lastName: string,
   personalEmail: string,
@@ -213,6 +213,7 @@ async function createSingleInvitation(
   return {
     success: true,
     data: {
+      userId,
       email: loginEmail,
       firstName,
       lastName,

@@ -82,6 +82,8 @@ const branch_management_route_1 = __importDefault(require("./api/branch-manageme
 const department_management_route_1 = __importDefault(require("./api/department-management.route"));
 const notification_route_1 = __importDefault(require("./api/notification.route"));
 const job_posting_route_1 = __importDefault(require("./api/job-posting.route"));
+const job_opening_route_1 = __importDefault(require("./api/job-opening.route"));
+const recruitment_route_1 = __importDefault(require("./api/recruitment.route"));
 const application_submission_route_1 = __importDefault(require("./api/application-submission.route"));
 const application_management_route_1 = __importDefault(require("./api/application-management.route"));
 const shift_scheduling_route_1 = __importDefault(require("./api/shift-scheduling.route"));
@@ -323,6 +325,8 @@ const bootstrap = async () => {
     app.use('/api/floating-days', floating_day_route_1.default);
     app.use('/api/notifications', notification_route_1.default);
     app.use('/api/job-postings', job_posting_route_1.default);
+    app.use('/api/recruitment/openings', job_opening_route_1.default);
+    app.use('/api/recruitment', recruitment_route_1.default);
     app.use('/api/job-applications', application_submission_route_1.default);
     app.use('/api/job-application-management', application_management_route_1.default);
     app.use('/api/shift-scheduling', shift_scheduling_route_1.default);
