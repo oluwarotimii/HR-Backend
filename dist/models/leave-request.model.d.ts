@@ -7,7 +7,10 @@ export interface LeaveRequest {
     days_requested: number;
     reason: string;
     attachments?: any;
-    status: 'submitted' | 'approved' | 'rejected' | 'cancelled';
+    status: 'submitted' | 'cleared' | 'approved' | 'rejected' | 'cancelled';
+    cleared_by?: number | null;
+    cleared_at?: Date | null;
+    cleared_by_name?: string;
     reviewed_by?: number;
     reviewed_at?: Date;
     notes?: string;
@@ -27,7 +30,7 @@ export interface LeaveRequestInput {
     days_requested: number;
     reason: string;
     attachments?: any;
-    status?: 'submitted' | 'approved' | 'rejected' | 'cancelled';
+    status?: 'submitted' | 'cleared' | 'approved' | 'rejected' | 'cancelled';
     notes?: string;
 }
 export interface LeaveRequestUpdate {

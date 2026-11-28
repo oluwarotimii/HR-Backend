@@ -7,6 +7,113 @@ import UserModel from '../models/user.model';
 
 const router = Router();
 
+// GET /api/leave/allocations/by-staff
+// Returns one paginated card record per employee with all matching leave
+// categories nested under that employee. This keeps a person's leave types
+// together even when the allocations table has many rows per employee.
+router.get('/by-staff', authenticateJWT, checkPermission('leave_allocation:read'), async (req: Request, res: Response) => {
+  try {
+    const { userId, leaveTypeId, search, year, limit = 20, page = 1 } = req.query;
+    const pageNum = parseInt(page as string) || 1;
+    const limitNum = parseInt(limit as string) || 20;
+    if (pageNum < 1 || limitNum < 1 || limitNum > 100) {
+      return res.status(400).json({ success: false, message: 'Invalid pagination parameters' });
+    }
+
+    // Match ordinary staff pickers: exclude inactive, terminated, and soft-deleted
+    // employee records from allocation cards while keeping their allocations intact.
+    const conditions = ["s.status NOT IN ('inactive', 'terminated')", 's.deleted_at IS NULL'];
+    const filterParams: any[] = [];
+    if (userId) { conditions.push('la.user_id = ?'); filterParams.push(parseInt(userId as string)); }
+    if (leaveTypeId) { conditions.push('la.leave_type_id = ?'); filterParams.push(parseInt(leaveTypeId as string)); }
+    if (search && String(search).trim()) {
+      conditions.push('(u.full_name LIKE ? OR lt.name LIKE ?)');
+      const term = `%${String(search).trim()}%`;
+      filterParams.push(term, term);
+    }
+    if (year) {
+      conditions.push('YEAR(la.cycle_start_date) <= ? AND YEAR(la.cycle_end_date) >= ?');
+      filterParams.push(parseInt(year as string), parseInt(year as string));
+    }
+    const whereClause = `WHERE ${conditions.join(' AND ')}`;
+    const offset = (pageNum - 1) * limitNum;
+
+    const [staffRows]: any = await pool.execute(
+      `SELECT la.user_id, u.full_name AS user_name, u.email,
+              s.department, s.designation,
+              MAX(la.created_at) AS latest_allocation
+       FROM leave_allocations la
+       LEFT JOIN users u ON la.user_id = u.id
+       LEFT JOIN leave_types lt ON la.leave_type_id = lt.id
+       LEFT JOIN staff s ON s.user_id = la.user_id
+       ${whereClause}
+       GROUP BY la.user_id, u.full_name, u.email, s.department, s.designation
+       ORDER BY latest_allocation DESC, la.user_id ASC
+       LIMIT ? OFFSET ?`,
+      [...filterParams, limitNum, offset]
+    );
+    const [countRows]: any = await pool.execute(
+      `SELECT COUNT(DISTINCT la.user_id) AS total
+       FROM leave_allocations la
+       LEFT JOIN users u ON la.user_id = u.id
+       LEFT JOIN leave_types lt ON la.leave_type_id = lt.id
+       ${whereClause}`,
+      filterParams
+    );
+
+    const staffIds = staffRows.map((row: any) => Number(row.user_id));
+    const staffById = new Map<number, any>(staffRows.map((row: any) => [Number(row.user_id), {
+      userId: Number(row.user_id),
+      userName: row.user_name || `User ${row.user_id}`,
+      email: row.email || '',
+      department: row.department || '',
+      position: row.designation || '',
+      allocations: [],
+    }]));
+
+    if (staffIds.length) {
+      const allocationConditions = [`la.user_id IN (${staffIds.map(() => '?').join(',')})`];
+      const allocationParams: any[] = [...staffIds];
+      if (year) {
+        allocationConditions.push('YEAR(la.cycle_start_date) <= ? AND YEAR(la.cycle_end_date) >= ?');
+        allocationParams.push(parseInt(year as string), parseInt(year as string));
+      }
+      const [allocationRows]: any = await pool.execute(
+        `SELECT la.*, lt.name AS leave_type_name, u.full_name AS user_name
+         FROM leave_allocations la
+         LEFT JOIN leave_types lt ON la.leave_type_id = lt.id
+         LEFT JOIN users u ON la.user_id = u.id
+         WHERE ${allocationConditions.join(' AND ')}
+         ORDER BY la.user_id ASC, la.created_at DESC`,
+        allocationParams
+      );
+      allocationRows.forEach((allocation: any) => {
+        const group = staffById.get(Number(allocation.user_id));
+        if (group) group.allocations.push(allocation);
+      });
+    }
+
+    const totalStaff = Number(countRows[0]?.total) || 0;
+    return res.json({
+      success: true,
+      message: 'Staff leave allocations retrieved successfully',
+      data: {
+        staffAllocations: Array.from(staffById.values()),
+        pagination: {
+          currentPage: pageNum,
+          totalPages: Math.ceil(totalStaff / limitNum),
+          totalItems: totalStaff,
+          itemsPerPage: limitNum,
+          itemType: 'staff',
+        },
+      },
+    });
+  } catch (error) {
+    console.error('Get staff leave allocations error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error' });
+  }
+});
+
 // GET /api/leave/allocations/my-allocations - Get current user's own leave allocations (no special permission needed)
 router.get('/my-allocations', authenticateJWT, async (req: Request, res: Response) => {
   try {
@@ -54,6 +161,9 @@ router.get('/', authenticateJWT, checkPermission('leave_allocation:read'), async
     const {
       userId,
       leaveTypeId,
+      search,
+      year,
+      staffCards,
       limit = 20,
       page = 1
     } = req.query;
@@ -66,6 +176,84 @@ router.get('/', authenticateJWT, checkPermission('leave_allocation:read'), async
       return res.status(400).json({
         success: false,
         message: 'Invalid pagination parameters'
+      });
+    }
+
+    // Card mode paginates by distinct staff member, then returns all of each
+    // person's allocations together so one person's balances are never split
+    // across pages. The default endpoint behavior remains allocation-paginated.
+    if (staffCards === '1' || staffCards === 'true') {
+      const conditions = ['1=1'];
+      const filterParams: any[] = [];
+      if (userId) { conditions.push('la.user_id = ?'); filterParams.push(parseInt(userId as string)); }
+      if (leaveTypeId) { conditions.push('la.leave_type_id = ?'); filterParams.push(parseInt(leaveTypeId as string)); }
+      if (search && String(search).trim()) {
+        conditions.push('(u.full_name LIKE ? OR lt.name LIKE ?)');
+        const term = `%${String(search).trim()}%`;
+        filterParams.push(term, term);
+      }
+      if (year) {
+        conditions.push('YEAR(la.cycle_start_date) <= ? AND YEAR(la.cycle_end_date) >= ?');
+        filterParams.push(parseInt(year as string), parseInt(year as string));
+      }
+      const whereClause = `WHERE ${conditions.join(' AND ')}`;
+      const offset = (pageNum - 1) * limitNum;
+      const [staffRows]: any = await pool.execute(
+        `SELECT la.user_id, MAX(la.created_at) AS latest_allocation
+         FROM leave_allocations la
+         LEFT JOIN leave_types lt ON la.leave_type_id = lt.id
+         LEFT JOIN users u ON la.user_id = u.id
+         ${whereClause}
+         GROUP BY la.user_id
+         ORDER BY latest_allocation DESC, la.user_id ASC
+         LIMIT ? OFFSET ?`,
+        [...filterParams, limitNum, offset]
+      );
+      const [countRows]: any = await pool.execute(
+        `SELECT COUNT(DISTINCT la.user_id) AS total
+         FROM leave_allocations la
+         LEFT JOIN leave_types lt ON la.leave_type_id = lt.id
+         LEFT JOIN users u ON la.user_id = u.id
+         ${whereClause}`,
+        filterParams
+      );
+
+      const staffIds = staffRows.map((row: any) => Number(row.user_id));
+      let allocationRows: any[] = [];
+      if (staffIds.length) {
+        const allocationConditions = [`la.user_id IN (${staffIds.map(() => '?').join(',')})`];
+        const allocationParams: any[] = [...staffIds];
+        if (leaveTypeId) { allocationConditions.push('la.leave_type_id = ?'); allocationParams.push(parseInt(leaveTypeId as string)); }
+        if (year) {
+          allocationConditions.push('YEAR(la.cycle_start_date) <= ? AND YEAR(la.cycle_end_date) >= ?');
+          allocationParams.push(parseInt(year as string), parseInt(year as string));
+        }
+        const [rows]: any = await pool.execute(
+          `SELECT la.*, lt.name AS leave_type_name, u.full_name AS user_name
+           FROM leave_allocations la
+           LEFT JOIN leave_types lt ON la.leave_type_id = lt.id
+           LEFT JOIN users u ON la.user_id = u.id
+           WHERE ${allocationConditions.join(' AND ')}
+           ORDER BY u.full_name ASC, la.created_at DESC`,
+          allocationParams
+        );
+        allocationRows = rows;
+      }
+
+      const totalStaff = Number(countRows[0]?.total) || 0;
+      return res.json({
+        success: true,
+        message: 'Staff leave allocations retrieved successfully',
+        data: {
+          leaveAllocations: allocationRows,
+          pagination: {
+            currentPage: pageNum,
+            totalPages: Math.ceil(totalStaff / limitNum),
+            totalItems: totalStaff,
+            itemsPerPage: limitNum,
+            itemType: 'staff'
+          }
+        }
       });
     }
 
@@ -87,6 +275,17 @@ router.get('/', authenticateJWT, checkPermission('leave_allocation:read'), async
       params.push(parseInt(leaveTypeId as string));
     }
 
+    if (search && String(search).trim()) {
+      const term = `%${String(search).trim()}%`;
+      query += ' AND (u.full_name LIKE ? OR lt.name LIKE ?)';
+      params.push(term, term);
+    }
+
+    if (year) {
+      query += ' AND YEAR(la.cycle_start_date) <= ? AND YEAR(la.cycle_end_date) >= ?';
+      params.push(parseInt(year as string), parseInt(year as string));
+    }
+
     query += ' ORDER BY la.created_at DESC';
 
     // Add pagination
@@ -98,17 +297,20 @@ router.get('/', authenticateJWT, checkPermission('leave_allocation:read'), async
     const [rows]: any = await pool.execute(query, params);
 
     // Get total count for pagination
-    let countQuery = `SELECT COUNT(*) as total FROM leave_allocations la WHERE 1=1`;
-    const countParams = [];
-
-    if (userId) {
-      countQuery += ' AND la.user_id = ?';
-      countParams.push(parseInt(userId as string));
+    let countQuery = `SELECT COUNT(*) as total FROM leave_allocations la
+                      LEFT JOIN leave_types lt ON la.leave_type_id = lt.id
+                      LEFT JOIN users u ON la.user_id = u.id WHERE 1=1`;
+    const countParams: any[] = [];
+    if (userId) { countQuery += ' AND la.user_id = ?'; countParams.push(parseInt(userId as string)); }
+    if (leaveTypeId) { countQuery += ' AND la.leave_type_id = ?'; countParams.push(parseInt(leaveTypeId as string)); }
+    if (search && String(search).trim()) {
+      const term = `%${String(search).trim()}%`;
+      countQuery += ' AND (u.full_name LIKE ? OR lt.name LIKE ?)';
+      countParams.push(term, term);
     }
-
-    if (leaveTypeId) {
-      countQuery += ' AND la.leave_type_id = ?';
-      countParams.push(parseInt(leaveTypeId as string));
+    if (year) {
+      countQuery += ' AND YEAR(la.cycle_start_date) <= ? AND YEAR(la.cycle_end_date) >= ?';
+      countParams.push(parseInt(year as string), parseInt(year as string));
     }
 
     const [countRows]: any = await pool.execute(countQuery, countParams);

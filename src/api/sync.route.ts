@@ -1,10 +1,10 @@
 import { Router, Request, Response } from 'express';
 import { authenticateJWT } from '../middleware/auth.middleware';
 import AttendanceModel from '../models/attendance.model';
-import ShiftTimingModel from '../models/shift-timing.model';
 import ShiftExceptionModel from '../models/shift-exception.model';
 import AttendanceLocationModel from '../models/attendance-location.model';
 import { pool } from '../config/database';
+import { ShiftSchedulingService } from '../services/shift-scheduling.service';
 
 const router = Router();
 
@@ -46,7 +46,13 @@ router.get('/dashboard-data', authenticateJWT, async (req: Request, res: Respons
 
     // Today's shift
     let todaySchedule = null;
-    try { todaySchedule = await ShiftTimingModel.findCurrentShiftForUser(userId, new Date(today)); } catch {}
+    try {
+      const schedule = await ShiftSchedulingService.getEffectiveScheduleForDate(userId, new Date(today));
+      todaySchedule = schedule ? {
+        ...schedule,
+        is_working_day: !!schedule.start_time && !!schedule.end_time,
+      } : null;
+    } catch {}
 
     // Shift exceptions
     let exceptions: any[] = [];

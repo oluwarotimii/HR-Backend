@@ -6,19 +6,22 @@ declare class AttendanceProcessorWorker {
         processed: number;
         absent: number;
         leave: number;
+        excused: number;
         skipped: number;
     }>;
-    static processAttendanceForUser(userId: number, date: Date): Promise<'skipped' | 'holiday' | 'leave' | 'weekend' | 'off' | 'absent'>;
+    static processAttendanceForUser(userId: number, date: Date): Promise<'skipped' | 'holiday' | 'leave' | 'weekend' | 'off' | 'absent' | 'excused'>;
     static processYesterdayAttendance(): Promise<{
         processed: number;
         absent: number;
         leave: number;
+        excused: number;
         skipped: number;
     }>;
     static processTodayAttendance(): Promise<{
         processed: number;
         absent: number;
         leave: number;
+        excused: number;
         skipped: number;
     }>;
     static checkAndRunAutoMark(): Promise<void>;

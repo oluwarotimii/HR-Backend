@@ -395,7 +395,9 @@ const getMyTodayShift = async (req, res) => {
                 end_time: schedule.end_time,
                 break_duration_minutes: schedule.break_duration_minutes ?? 0,
                 is_working_day: !!schedule.start_time && schedule.schedule_type !== 'holiday' && schedule.schedule_type !== 'leave',
-                schedule_note: schedule.schedule_note
+                schedule_note: schedule.schedule_note,
+                exception_id: schedule.exception_id,
+                destination_branch_id: schedule.destination_branch_id
             }
             : {
                 user_id: userId,

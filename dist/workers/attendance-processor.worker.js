@@ -36,6 +36,7 @@ class AttendanceProcessorWorker {
             let absentProcessedCount = 0;
             let leaveProcessedCount = 0;
             let holidayProcessedCount = 0;
+            let excusedProcessedCount = 0;
             let skippedCount = 0;
             for (const userId of userIds) {
                 const outcome = await this.processAttendanceForUser(userId, date);
@@ -45,6 +46,9 @@ class AttendanceProcessorWorker {
                         break;
                     case 'holiday':
                         holidayProcessedCount++;
+                        break;
+                    case 'excused':
+                        excusedProcessedCount++;
                         break;
                     case 'leave':
                         leaveProcessedCount++;
@@ -59,14 +63,16 @@ class AttendanceProcessorWorker {
                 }
             }
             const result = {
-                processed: absentProcessedCount + leaveProcessedCount + skippedCount,
+                processed: absentProcessedCount + leaveProcessedCount + holidayProcessedCount + excusedProcessedCount + skippedCount,
                 absent: absentProcessedCount,
                 leave: leaveProcessedCount,
+                excused: excusedProcessedCount,
                 skipped: skippedCount
             };
             console.log(`${logPrefix} Attendance processing completed for ${dateStr}`);
             console.log(`${logPrefix} - Absent marked: ${absentProcessedCount}`);
             console.log(`${logPrefix} - Leave marked: ${leaveProcessedCount}`);
+            console.log(`${logPrefix} - Excused duty marked: ${excusedProcessedCount}`);
             console.log(`${logPrefix} - Skipped (already processed or no shift): ${skippedCount}`);
             return result;
         }
@@ -94,6 +100,21 @@ class AttendanceProcessorWorker {
                 notes: effectiveSchedule.schedule_note
             });
             return 'holiday';
+        }
+        if (effectiveSchedule?.schedule_type === 'excused_travel') {
+            await attendance_model_1.default.create({
+                user_id: userId,
+                date,
+                status: 'excused',
+                check_in_time: null,
+                check_out_time: null,
+                location_coordinates: null,
+                location_verified: false,
+                location_address: null,
+                notes: effectiveSchedule.schedule_note,
+                shift_exception_id: effectiveSchedule.exception_id || null
+            });
+            return 'excused';
         }
         const leaveHistory = await leave_history_model_1.default.findByUserIdAndDateRange(userId, date, date);
         const activeApprovedLeave = leaveHistory.filter(leave => leave.status === 'approved');
@@ -152,7 +173,9 @@ class AttendanceProcessorWorker {
             location_coordinates: null,
             location_verified: false,
             location_address: null,
-            notes: 'Scheduled shift but no check-in recorded'
+            notes: 'Scheduled shift but no check-in recorded',
+            shift_exception_id: effectiveSchedule.exception_id || null,
+            worked_branch_id: effectiveSchedule.destination_branch_id || undefined
         });
         return 'absent';
     }

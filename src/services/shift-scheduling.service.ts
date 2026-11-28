@@ -38,28 +38,28 @@ export class ShiftSchedulingService {
     break_duration_minutes: number;
     schedule_type: string;
     schedule_note: string;
+    exception_id?: number;
+    destination_branch_id?: number | null;
   } | null> {
     try {
       const dateStr = date.toISOString().split('T')[0];
       
-      // First, check for any shift exceptions on this specific date
+      // Load exceptions, but do not let a time adjustment create a workday.
+      // The branch calendar remains authoritative unless the exception is an
+      // explicit posting/holiday-work override.
       const [exceptions]: any = await pool.execute(
-        `SELECT se.new_start_time, se.new_end_time, se.new_break_duration_minutes, se.exception_type, se.reason
+        `SELECT se.id, se.new_start_time, se.new_end_time, se.new_break_duration_minutes,
+                se.exception_type, se.reason, se.destination_branch_id,
+                COALESCE(st.behavior, 'schedule_adjustment') AS behavior,
+                COALESCE(st.allows_closed_day, 0) AS allows_closed_day,
+                COALESCE(st.requires_punches, 1) AS requires_punches,
+                COALESCE(st.requires_gps, 1) AS requires_gps
          FROM shift_exceptions se
-         WHERE se.user_id = ? AND se.exception_date = ? AND se.status = 'active'`,
+         LEFT JOIN shift_exception_types st ON st.code = se.exception_type
+         WHERE se.user_id = ? AND se.exception_date = ? AND se.status IN ('active', 'approved')`,
         [userId, dateStr]
       );
-
-      if (exceptions.length > 0) {
-        const exception = exceptions[0];
-        return {
-          start_time: exception.new_start_time,
-          end_time: exception.new_end_time,
-          break_duration_minutes: exception.new_break_duration_minutes,
-          schedule_type: `exception_${exception.exception_type}`,
-          schedule_note: exception.reason || `Special schedule for ${exception.exception_type}`
-        };
-      }
+      const exception = exceptions[0];
 
       // Note: last Saturday resumption time override is intentionally NOT applied
       // to shift exceptions, since an exception is an explicit override.
@@ -67,11 +67,12 @@ export class ShiftSchedulingService {
       // Next, check if it's a holiday
       // If it's a holiday and we didn't find an active exception above, they shouldn't work.
       const [holidays]: any = await pool.execute(
-        `SELECT * FROM holidays WHERE date = ? AND (branch_id IS NULL OR branch_id = (SELECT branch_id FROM staff WHERE user_id = ?))`,
-        [dateStr, userId]
+        `SELECT * FROM holidays WHERE date = ? AND (branch_id IS NULL OR branch_id = COALESCE(?, (SELECT branch_id FROM staff WHERE user_id = ?)))`,
+        [dateStr, exception?.destination_branch_id || null, userId]
       );
 
       if (holidays.length > 0) {
+        if (!exception?.allows_closed_day) {
         return {
           start_time: null,
           end_time: null,
@@ -79,6 +80,7 @@ export class ShiftSchedulingService {
           schedule_type: 'holiday',
           schedule_note: `Holiday: ${holidays[0].holiday_name}`
         };
+        }
       }
 
       // Next, check if user is on approved leave for this date.
@@ -399,6 +401,12 @@ export class ShiftSchedulingService {
 
           if (branchHours.length > 0) {
             if (branchHours[0].is_working_day) {
+              if (exception?.behavior === 'day_off' || exception?.exception_type === 'day_off') {
+                return { start_time: null, end_time: null, break_duration_minutes: 0, schedule_type: 'exception_day_off', schedule_note: exception.reason || 'Approved day off' };
+              }
+              if (exception?.behavior === 'excused' || exception?.exception_type === 'travel_excused') {
+                return { start_time: null, end_time: null, break_duration_minutes: 0, schedule_type: 'excused_travel', schedule_note: exception.reason || 'Approved business travel; no punches required', exception_id: exception.id } as any;
+              }
               const branchResult = {
                 start_time: branchHours[0].start_time,
                 end_time: branchHours[0].end_time,
@@ -422,8 +430,31 @@ export class ShiftSchedulingService {
                 }
               }
 
+              if (exception && (['late_start', 'early_release', 'special_schedule', 'site_work', 'holiday_work', 'branch_posting'].includes(exception.exception_type) || exception.behavior === 'schedule_adjustment' || exception.behavior === 'site_work' || exception.behavior === 'branch_posting')) {
+                return {
+                  ...branchResult,
+                  start_time: exception.new_start_time || branchResult.start_time,
+                  end_time: exception.new_end_time || branchResult.end_time,
+                  break_duration_minutes: exception.new_break_duration_minutes ?? branchResult.break_duration_minutes,
+                  schedule_type: `exception_${exception.behavior === 'site_work' ? 'site_work' : exception.behavior === 'branch_posting' ? 'branch_posting' : exception.exception_type}`,
+                  schedule_note: exception.reason || `Approved ${exception.exception_type.replace('_', ' ')}`,
+                  exception_id: exception.id,
+                  destination_branch_id: exception.destination_branch_id || null
+                } as any;
+              }
               return branchResult;
             } else {
+              if (exception?.allows_closed_day && exception.new_start_time && exception.new_end_time) {
+                return {
+                  start_time: exception.new_start_time,
+                  end_time: exception.new_end_time,
+                  break_duration_minutes: exception.new_break_duration_minutes || 0,
+                  schedule_type: `exception_${exception.behavior === 'site_work' ? 'site_work' : exception.behavior === 'branch_posting' ? 'branch_posting' : exception.exception_type}`,
+                  schedule_note: exception.reason || 'Approved posting overrides the branch closed day',
+                  exception_id: exception.id,
+                  destination_branch_id: exception.destination_branch_id || null
+                } as any;
+              }
               return {
                 start_time: null,
                 end_time: null,
@@ -733,14 +764,22 @@ export class ShiftSchedulingService {
     } else if (effectiveSchedule?.schedule_type === 'leave') {
       correctStatus = 'leave';
       note = effectiveSchedule.schedule_note;
+    } else if (effectiveSchedule?.schedule_type === 'excused_travel') {
+      correctStatus = 'excused';
+      note = effectiveSchedule.schedule_note;
     } else if (!effectiveSchedule || !effectiveSchedule.start_time || !effectiveSchedule.end_time) {
       const isWeekend = date.getDay() === 0 || date.getDay() === 6;
       correctStatus = isWeekend ? 'weekend' : 'off';
       note = effectiveSchedule?.schedule_note || (isWeekend ? 'Weekend' : 'Off day');
     } else {
-      // Effective schedule now says this is still a genuine working day —
-      // the current status is correct as-is, nothing to fix.
-      return null;
+      // A new approved posting can turn a previously auto-marked closed day
+      // into scheduled duty. Without punches that row must become absent.
+      if (['weekend', 'off'].includes(currentStatus)) {
+        correctStatus = 'absent';
+        note = 'Scheduled duty; no check-in recorded';
+      } else {
+        return null;
+      }
     }
 
     if (correctStatus === currentStatus) return null;
@@ -856,6 +895,9 @@ export class ShiftSchedulingService {
         note = effectiveSchedule.schedule_note;
       } else if (effectiveSchedule?.schedule_type === 'leave') {
         correctStatus = 'leave';
+        note = effectiveSchedule.schedule_note;
+      } else if (effectiveSchedule?.schedule_type === 'excused_travel') {
+        correctStatus = 'excused';
         note = effectiveSchedule.schedule_note;
       } else {
         const isWeekend = date.getDay() === 0 || date.getDay() === 6;

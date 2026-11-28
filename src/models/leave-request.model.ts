@@ -10,7 +10,10 @@ export interface LeaveRequest {
   days_requested: number;
   reason: string;
   attachments?: any; // JSON field
-  status: 'submitted' | 'approved' | 'rejected' | 'cancelled';
+  status: 'submitted' | 'cleared' | 'approved' | 'rejected' | 'cancelled';
+  cleared_by?: number | null;
+  cleared_at?: Date | null;
+  cleared_by_name?: string;
   reviewed_by?: number;
   reviewed_at?: Date;
   notes?: string;
@@ -31,7 +34,7 @@ export interface LeaveRequestInput {
   days_requested: number;
   reason: string;
   attachments?: any;
-  status?: 'submitted' | 'approved' | 'rejected' | 'cancelled';
+  status?: 'submitted' | 'cleared' | 'approved' | 'rejected' | 'cancelled';
   notes?: string;
 }
 
@@ -56,10 +59,12 @@ class LeaveRequestModel {
   ): Promise<{ data: LeaveRequest[]; total: number; totalPages: number }> {
     const offset = (page - 1) * limit;
 
-    let query = `SELECT lr.*, u.full_name as user_name, lt.name as leave_type_name
+    let query = `SELECT lr.*, u.full_name as user_name, lt.name as leave_type_name,
+                        clr.full_name as cleared_by_name
                  FROM ${this.tableName} lr
                  JOIN users u ON lr.user_id = u.id
-                 JOIN leave_types lt ON lr.leave_type_id = lt.id`;
+                 JOIN leave_types lt ON lr.leave_type_id = lt.id
+                 LEFT JOIN users clr ON lr.cleared_by = clr.id`;
 
     const conditions: string[] = [];
     const params: any[] = [];
@@ -102,10 +107,12 @@ class LeaveRequestModel {
   static async findById(id: number, connection?: any): Promise<LeaveRequest | null> {
     const db = connection || pool;
     const [rows] = await db.execute(
-      `SELECT lr.*, u.full_name as user_name, lt.name as leave_type_name
+      `SELECT lr.*, u.full_name as user_name, lt.name as leave_type_name,
+              clr.full_name as cleared_by_name
        FROM ${this.tableName} lr
        JOIN users u ON lr.user_id = u.id
        JOIN leave_types lt ON lr.leave_type_id = lt.id
+       LEFT JOIN users clr ON lr.cleared_by = clr.id
        WHERE lr.id = ?`,
       [id]
     );

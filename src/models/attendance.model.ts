@@ -5,13 +5,15 @@ export interface Attendance {
   id: number;
   user_id: number;
   date: Date;
-  status: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'holiday-working' | 'weekend' | 'early_departure';
+  status: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'holiday-working' | 'weekend' | 'off' | 'excused' | 'early_departure';
   check_in_time: Date | null;
   check_out_time: Date | null;
   location_coordinates: string | null; // POINT data stored as string
   location_verified: boolean;
   location_address: string | null;
   notes: string | null;
+  shift_exception_id?: number | null;
+  worked_branch_id?: number | null;
   is_locked: boolean;
   locked_at: Date | null;
   created_at: Date;
@@ -21,13 +23,15 @@ export interface Attendance {
 export interface AttendanceInput {
   user_id: number;
   date: Date;
-  status?: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'holiday-working' | 'weekend' | 'early_departure';
+  status?: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'holiday-working' | 'weekend' | 'off' | 'excused' | 'early_departure';
   check_in_time?: Date | null;
   check_out_time?: Date | null;
   location_coordinates?: string | null; // WKT format: "POINT(longitude latitude)"
   location_verified?: boolean;
   location_address?: string | null;
   notes?: string | null;
+  shift_exception_id?: number | null;
+  worked_branch_id?: number | null;
   is_locked?: boolean;
   locked_at?: Date | null;
 }
@@ -43,13 +47,15 @@ export function locationToWKT(location: { longitude: number; latitude: number } 
 }
 
 export interface AttendanceUpdate {
-  status?: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'weekend' | 'early_departure';
+  status?: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'holiday-working' | 'weekend' | 'off' | 'excused' | 'early_departure';
   check_in_time?: Date | null;
   check_out_time?: Date | null;
   location_coordinates?: string | null;
   location_verified?: boolean;
   location_address?: string | null;
   notes?: string | null;
+  shift_exception_id?: number | null;
+  worked_branch_id?: number | null;
   is_locked?: boolean;
   locked_at?: Date | null;
 }
@@ -83,13 +89,13 @@ class AttendanceModel {
   }
 
   static async findAll(): Promise<Attendance[]> {
-    const [rows] = await pool.execute(`SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} ORDER BY date DESC, created_at DESC`);
+    const [rows] = await pool.execute(`SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, shift_exception_id, worked_branch_id, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} ORDER BY date DESC, created_at DESC`);
     return rows as Attendance[];
   }
 
   static async findById(id: number): Promise<Attendance | null> {
     const [rows] = await pool.execute(
-      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE id = ?`,
+      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, shift_exception_id, worked_branch_id, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE id = ?`,
       [id]
     );
     return (rows as Attendance[])[0] || null;
@@ -97,7 +103,7 @@ class AttendanceModel {
 
   static async findByUserId(userId: number): Promise<Attendance[]> {
     const [rows] = await pool.execute(
-      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE user_id = ? ORDER BY date DESC`,
+      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, shift_exception_id, worked_branch_id, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE user_id = ? ORDER BY date DESC`,
       [userId]
     );
     return rows as Attendance[];
@@ -105,7 +111,7 @@ class AttendanceModel {
 
   static async findByUserIdAndDate(userId: number, date: Date): Promise<Attendance | null> {
     const [rows] = await pool.execute(
-      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE user_id = ? AND date = ?`,
+      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, shift_exception_id, worked_branch_id, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE user_id = ? AND date = ?`,
       [userId, AttendanceModel.fmtDate(date)]
     );
     return (rows as Attendance[])[0] || null;
@@ -113,7 +119,7 @@ class AttendanceModel {
 
   static async findByDate(date: Date): Promise<Attendance[]> {
     const [rows] = await pool.execute(
-      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE date = ? ORDER BY user_id`,
+      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, shift_exception_id, worked_branch_id, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE date = ? ORDER BY user_id`,
       [AttendanceModel.fmtDate(date)]
     );
     return rows as Attendance[];
@@ -121,8 +127,8 @@ class AttendanceModel {
 
   static async create(attendanceData: AttendanceInput): Promise<Attendance> {
     const [result]: any = await pool.execute(
-      `INSERT INTO ${this.tableName} (user_id, date, status, check_in_time, check_out_time, location_coordinates, location_verified, location_address, notes, is_locked, locked_at)
-       VALUES (?, ?, ?, ?, ?, ST_GeomFromText(?), ?, ?, ?, ?, ?)`,
+      `INSERT INTO ${this.tableName} (user_id, date, status, check_in_time, check_out_time, location_coordinates, location_verified, location_address, notes, is_locked, locked_at, shift_exception_id, worked_branch_id)
+       VALUES (?, ?, ?, ?, ?, ST_GeomFromText(?), ?, ?, ?, ?, ?, ?, ?)`,
       [
         attendanceData.user_id,
         attendanceData.date,
@@ -134,7 +140,9 @@ class AttendanceModel {
         attendanceData.location_address || null,
         attendanceData.notes || null,
         attendanceData.is_locked || false,
-        attendanceData.locked_at || null
+        attendanceData.locked_at || null,
+        attendanceData.shift_exception_id || null,
+        attendanceData.worked_branch_id || null
       ]
     );
 
@@ -155,6 +163,15 @@ class AttendanceModel {
     if (attendanceData.status !== undefined) {
       updates.push('status = ?');
       values.push(attendanceData.status);
+    }
+
+    if (attendanceData.shift_exception_id !== undefined) {
+      updates.push('shift_exception_id = ?');
+      values.push(attendanceData.shift_exception_id);
+    }
+    if (attendanceData.worked_branch_id !== undefined) {
+      updates.push('worked_branch_id = ?');
+      values.push(attendanceData.worked_branch_id);
     }
 
     if (attendanceData.check_in_time !== undefined) {
@@ -236,7 +253,7 @@ class AttendanceModel {
   // Method to find attendance records by date range
   static async findByDateRange(userId: number, startDate: Date, endDate: Date): Promise<Attendance[]> {
     const [rows] = await pool.execute(
-      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE user_id = ? AND date BETWEEN ? AND ? ORDER BY date`,
+      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, shift_exception_id, worked_branch_id, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE user_id = ? AND date BETWEEN ? AND ? ORDER BY date`,
       [userId, AttendanceModel.fmtDate(startDate), AttendanceModel.fmtDate(endDate)]
     );
     return rows as Attendance[];
@@ -246,7 +263,7 @@ class AttendanceModel {
   // Method to find attendance records updated after a given timestamp (for sync)
   static async findByUpdatedSince(userId: number, since: Date): Promise<Attendance[]> {
     const [rows] = await pool.execute(
-      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE user_id = ? AND updated_at > ? ORDER BY updated_at ASC`,
+      `SELECT id, user_id, date, status, check_in_time, check_out_time, ST_AsText(location_coordinates) AS location_coordinates, location_verified, location_address, notes, shift_exception_id, worked_branch_id, is_locked, locked_at, created_at, updated_at FROM ${this.tableName} WHERE user_id = ? AND updated_at > ? ORDER BY updated_at ASC`,
       [userId, since]
     );
     return rows as Attendance[];

@@ -888,7 +888,8 @@ router.post('/check-in', authenticateJWT, async (req: Request, res: Response) =>
       return res.status(404).json({ success: false, message: 'Staff branch assignment not found.' });
     }
 
-    const branch = await BranchModel.findById(staffRecord.branch_id);
+    const attendanceBranchId = effectiveSchedule.destination_branch_id || staffRecord.branch_id;
+    const branch = await BranchModel.findById(attendanceBranchId);
     if (!branch) return res.status(404).json({ success: false, message: 'Branch not found' });
 
     // Fetch branch-specific settings
@@ -912,12 +913,24 @@ router.post('/check-in', authenticateJWT, async (req: Request, res: Response) =>
       if (debug) console.log('Falling back to default settings');
     }
 
-    const verifyResult = await verifyUserLocation({ 
-      branch, 
-      staffRecord, 
-      userCoords, 
-      strictLocationMode: !!settings.strict_location_mode 
-    });
+    const isSiteWork = effectiveSchedule.schedule_type === 'exception_site_work';
+    if (isSiteWork && !userCoords) {
+      return res.status(400).json({ success: false, message: 'GPS location is required for approved on-site clock-in so the site can be verified later.' });
+    }
+    if (effectiveSchedule.schedule_type === 'exception_branch_posting') settings.enable_location_verification = true;
+    let verifyResult: LocationVerifyResult = isSiteWork
+      ? { verified: false, reason: 'no_coords' }
+      : await verifyUserLocation({ branch, staffRecord, userCoords, strictLocationMode: !!settings.strict_location_mode });
+    if (effectiveSchedule.schedule_type === 'exception_branch_posting' && userCoords && effectiveSchedule.destination_branch_id) {
+      const nearby = await AttendanceLocationModel.getLocationsNearby(userCoords.latitude, userCoords.longitude, 250, effectiveSchedule.destination_branch_id);
+      if (branch.attendance_mode === 'multiple_locations') {
+        const match = nearby.find(location => Number(location.branch_id) === Number(effectiveSchedule.destination_branch_id));
+        verifyResult = match
+          ? { verified: true, method: 'assigned_locations', matched_location_id: match.id }
+          : { verified: false, reason: 'outside_allowed_area' };
+      }
+    }
+    if (isSiteWork) settings.enable_location_verification = false;
 
     if (settings.enable_location_verification && !verifyResult.verified) {
       return res.status(403).json({ 
@@ -933,12 +946,14 @@ router.post('/check-in', authenticateJWT, async (req: Request, res: Response) =>
      */
     const attendanceUpdate = {
       check_in_time: check_in_time,
-      location_coordinates: locationToWKT(location_coordinates),
+      location_coordinates: locationToWKT(userCoords || location_coordinates),
       location_verified: verifyResult.verified,
-      location_address: location_address || null,
+      location_address: isSiteWork ? effectiveSchedule.schedule_note : (location_address || null),
       // Placeholder only — updateAttendanceWithScheduleInfo() below immediately
       // recomputes the real present/late status server-side from check_in_time.
-      status: 'present' as const
+      status: 'present' as const,
+      shift_exception_id: effectiveSchedule.exception_id || null,
+      worked_branch_id: effectiveSchedule.destination_branch_id || staffRecord.branch_id
     };
 
     let result;
@@ -1010,6 +1025,7 @@ router.post('/check-out', authenticateJWT, async (req: Request, res: Response) =
     }
 
     const requestedDate = new Date(date);
+    const effectiveSchedule = await ShiftSchedulingService.getEffectiveScheduleForDate(userId, requestedDate);
     // Block check-out if user is on approved leave for this date
     // (prevents a user from "working" on a leave day even if a record exists).
     if (await isOnApprovedLeave(userId, requestedDate)) {
@@ -1041,6 +1057,13 @@ router.post('/check-out', authenticateJWT, async (req: Request, res: Response) =
         data: { status: attendanceRecord.status }
       });
     }
+    if (attendanceRecord.status === 'excused') {
+      return res.status(403).json({
+        success: false,
+        message: 'This is approved excused duty; attendance punches are not required.',
+        data: { status: attendanceRecord.status }
+      });
+    }
 
     // CHECK: If attendance is locked, reject check-out
     if (attendanceRecord.is_locked) {
@@ -1069,7 +1092,7 @@ router.post('/check-out', authenticateJWT, async (req: Request, res: Response) =
     }
 
     // Default to staff's primary branch
-    let branchId = staffRecord.branch_id;
+    let branchId = effectiveSchedule?.destination_branch_id || staffRecord.branch_id;
     if (!branchId) {
       return res.status(400).json({
         success: false,
@@ -1078,7 +1101,7 @@ router.post('/check-out', authenticateJWT, async (req: Request, res: Response) =
     }
 
     // NEW: If staff has location assignments and provided GPS, determine branch from location
-    if (userCoords) {
+    if (userCoords && effectiveSchedule?.schedule_type !== 'exception_branch_posting') {
       const nearbyLocations = await AttendanceLocationModel.getLocationsNearby(
         userCoords.latitude, userCoords.longitude, 1000 // Search within 1km
       );
@@ -1170,7 +1193,19 @@ router.post('/check-out', authenticateJWT, async (req: Request, res: Response) =
         userCoords
       });
     }
-    const verifyResult = await verifyUserLocation({ branch, staffRecord, userCoords, strictLocationMode: strictMode });
+    const isSiteWork = effectiveSchedule?.schedule_type === 'exception_site_work';
+    if (effectiveSchedule?.schedule_type === 'exception_branch_posting') settings.enable_location_verification = true;
+    let verifyResult: LocationVerifyResult = isSiteWork
+      ? { verified: false, reason: 'no_coords' }
+      : await verifyUserLocation({ branch, staffRecord, userCoords, strictLocationMode: strictMode });
+    if (effectiveSchedule?.schedule_type === 'exception_branch_posting' && userCoords && effectiveSchedule.destination_branch_id && branch.attendance_mode === 'multiple_locations') {
+      const nearby = await AttendanceLocationModel.getLocationsNearby(userCoords.latitude, userCoords.longitude, 250, effectiveSchedule.destination_branch_id);
+      const match = nearby.find(location => Number(location.branch_id) === Number(effectiveSchedule.destination_branch_id));
+      verifyResult = match
+        ? { verified: true, method: 'assigned_locations', matched_location_id: match.id }
+        : { verified: false, reason: 'outside_allowed_area' };
+    }
+    if (isSiteWork) settings.enable_location_verification = false;
     const locationVerified = verifyResult.verified;
     if (debug) {
       console.log('[Attendance][CheckOut] Verify result', verifyResult);
@@ -1204,9 +1239,11 @@ router.post('/check-out', authenticateJWT, async (req: Request, res: Response) =
     // Update the attendance record with check-out time
     const updateData = {
       check_out_time: check_out_time,
-      location_coordinates: locationToWKT(location_coordinates),
+      location_coordinates: locationToWKT(userCoords || location_coordinates) || attendanceRecord.location_coordinates,
       location_verified: locationVerified,
-      location_address: location_address || null
+      location_address: isSiteWork ? effectiveSchedule?.schedule_note || attendanceRecord.location_address : (location_address || null),
+      shift_exception_id: effectiveSchedule?.exception_id || attendanceRecord.shift_exception_id || null,
+      worked_branch_id: effectiveSchedule?.destination_branch_id || branchId
     };
 
     let updatedAttendance = await AttendanceModel.update(attendanceRecord.id, updateData);

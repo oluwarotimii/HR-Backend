@@ -5,10 +5,12 @@ class LeaveRequestModel {
     static tableName = 'leave_requests';
     static async findAll(userId, status, page = 1, limit = 20) {
         const offset = (page - 1) * limit;
-        let query = `SELECT lr.*, u.full_name as user_name, lt.name as leave_type_name
+        let query = `SELECT lr.*, u.full_name as user_name, lt.name as leave_type_name,
+                        clr.full_name as cleared_by_name
                  FROM ${this.tableName} lr
                  JOIN users u ON lr.user_id = u.id
-                 JOIN leave_types lt ON lr.leave_type_id = lt.id`;
+                 JOIN leave_types lt ON lr.leave_type_id = lt.id
+                 LEFT JOIN users clr ON lr.cleared_by = clr.id`;
         const conditions = [];
         const params = [];
         if (userId) {
@@ -39,10 +41,12 @@ class LeaveRequestModel {
     }
     static async findById(id, connection) {
         const db = connection || database_1.pool;
-        const [rows] = await db.execute(`SELECT lr.*, u.full_name as user_name, lt.name as leave_type_name
+        const [rows] = await db.execute(`SELECT lr.*, u.full_name as user_name, lt.name as leave_type_name,
+              clr.full_name as cleared_by_name
        FROM ${this.tableName} lr
        JOIN users u ON lr.user_id = u.id
        JOIN leave_types lt ON lr.leave_type_id = lt.id
+       LEFT JOIN users clr ON lr.cleared_by = clr.id
        WHERE lr.id = ?`, [id]);
         return rows[0] || null;
     }

@@ -60,6 +60,7 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
   { key: 'leave:request', category: 'Leave Management', description: 'Request leave' },
   { key: 'leave:view', category: 'Leave Management', description: 'View leave records' },
   { key: 'leave:approve', category: 'Leave Management', description: 'Approve/reject leave requests' },
+  { key: 'leave:clear', category: 'Leave Management', description: 'Review and clear leave requests (manager step)' },
   { key: 'leave:read', category: 'Leave Management', description: 'View all leave requests (admin)' },
   { key: 'leave:create', category: 'Leave Management', description: 'Create leave requests' },
   { key: 'leave:update', category: 'Leave Management', description: 'Update leave requests' },

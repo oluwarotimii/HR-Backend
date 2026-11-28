@@ -2,13 +2,15 @@ export interface Attendance {
     id: number;
     user_id: number;
     date: Date;
-    status: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'holiday-working' | 'weekend' | 'early_departure';
+    status: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'holiday-working' | 'weekend' | 'off' | 'excused' | 'early_departure';
     check_in_time: Date | null;
     check_out_time: Date | null;
     location_coordinates: string | null;
     location_verified: boolean;
     location_address: string | null;
     notes: string | null;
+    shift_exception_id?: number | null;
+    worked_branch_id?: number | null;
     is_locked: boolean;
     locked_at: Date | null;
     created_at: Date;
@@ -17,13 +19,15 @@ export interface Attendance {
 export interface AttendanceInput {
     user_id: number;
     date: Date;
-    status?: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'holiday-working' | 'weekend' | 'early_departure';
+    status?: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'holiday-working' | 'weekend' | 'off' | 'excused' | 'early_departure';
     check_in_time?: Date | null;
     check_out_time?: Date | null;
     location_coordinates?: string | null;
     location_verified?: boolean;
     location_address?: string | null;
     notes?: string | null;
+    shift_exception_id?: number | null;
+    worked_branch_id?: number | null;
     is_locked?: boolean;
     locked_at?: Date | null;
 }
@@ -32,13 +36,15 @@ export declare function locationToWKT(location: {
     latitude: number;
 } | string | null): string | null;
 export interface AttendanceUpdate {
-    status?: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'weekend' | 'early_departure';
+    status?: 'present' | 'absent' | 'late' | 'half_day' | 'leave' | 'holiday' | 'holiday-working' | 'weekend' | 'off' | 'excused' | 'early_departure';
     check_in_time?: Date | null;
     check_out_time?: Date | null;
     location_coordinates?: string | null;
     location_verified?: boolean;
     location_address?: string | null;
     notes?: string | null;
+    shift_exception_id?: number | null;
+    worked_branch_id?: number | null;
     is_locked?: boolean;
     locked_at?: Date | null;
 }

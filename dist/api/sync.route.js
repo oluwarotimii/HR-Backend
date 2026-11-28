@@ -6,9 +6,9 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = require("express");
 const auth_middleware_1 = require("../middleware/auth.middleware");
 const attendance_model_1 = __importDefault(require("../models/attendance.model"));
-const shift_timing_model_1 = __importDefault(require("../models/shift-timing.model"));
 const shift_exception_model_1 = __importDefault(require("../models/shift-exception.model"));
 const database_1 = require("../config/database");
+const shift_scheduling_service_1 = require("../services/shift-scheduling.service");
 const router = (0, express_1.Router)();
 router.get('/dashboard-data', auth_middleware_1.authenticateJWT, async (req, res) => {
     try {
@@ -32,7 +32,11 @@ router.get('/dashboard-data', auth_middleware_1.authenticateJWT, async (req, res
         const monthAttendance = await attendance_model_1.default.findByDateRange(userId, new Date(monthStart), monthEnd);
         let todaySchedule = null;
         try {
-            todaySchedule = await shift_timing_model_1.default.findCurrentShiftForUser(userId, new Date(today));
+            const schedule = await shift_scheduling_service_1.ShiftSchedulingService.getEffectiveScheduleForDate(userId, new Date(today));
+            todaySchedule = schedule ? {
+                ...schedule,
+                is_working_day: !!schedule.start_time && !!schedule.end_time,
+            } : null;
         }
         catch { }
         let exceptions = [];

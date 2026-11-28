@@ -7,6 +7,8 @@ export declare class ShiftSchedulingService {
         break_duration_minutes: number;
         schedule_type: string;
         schedule_note: string;
+        exception_id?: number;
+        destination_branch_id?: number | null;
     } | null>;
     static calculateAttendanceMetrics(userId: number, date: Date, checkInTime: string | null, checkOutTime: string | null, gracePeriodMinutes?: number, existingSchedule?: any): Promise<{
         is_late: boolean | null;

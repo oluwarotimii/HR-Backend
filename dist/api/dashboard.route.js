@@ -6,7 +6,10 @@ const database_1 = require("../config/database");
 const router = (0, express_1.Router)();
 router.get('/stats', auth_middleware_1.authenticateJWT, async (req, res) => {
     try {
-        const [staffCount] = await database_1.pool.execute('SELECT COUNT(*) as total, SUM(CASE WHEN status = "active" THEN 1 ELSE 0 END) as active FROM staff');
+        const [staffCount] = await database_1.pool.execute(`SELECT COUNT(*) AS total,
+              SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active
+       FROM staff
+       WHERE deleted_at IS NULL`);
         const today = new Date().toISOString().split('T')[0];
         const [todayAttendance] = await database_1.pool.execute(`
       SELECT 
@@ -19,13 +22,13 @@ router.get('/stats', auth_middleware_1.authenticateJWT, async (req, res) => {
         const [pendingLeaves] = await database_1.pool.execute(`
       SELECT COUNT(*) as pending_count 
       FROM leave_requests 
-      WHERE status = 'pending' OR status = 'submitted'
+      WHERE status IN ('pending', 'submitted', 'cleared')
     `);
         const [departments] = await database_1.pool.execute(`
-      SELECT department, COUNT(*) as count
+      SELECT COALESCE(NULLIF(TRIM(department), ''), 'Unassigned') AS department, COUNT(*) as count
       FROM staff
-      WHERE department IS NOT NULL AND department != '' AND status = 'active'
-      GROUP BY department
+      WHERE status = 'active' AND deleted_at IS NULL
+      GROUP BY COALESCE(NULLIF(TRIM(department), ''), 'Unassigned')
       ORDER BY count DESC
     `);
         const [recentLeaves] = await database_1.pool.execute(`

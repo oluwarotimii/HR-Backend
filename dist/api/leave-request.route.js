@@ -45,6 +45,7 @@ const leave_allocation_model_1 = __importDefault(require("../models/leave-alloca
 const attachment_service_1 = __importDefault(require("../services/attachment.service"));
 const shift_scheduling_service_1 = require("../services/shift-scheduling.service");
 const database_1 = require("../config/database");
+const permission_service_1 = __importDefault(require("../services/permission.service"));
 const router = (0, express_1.Router)();
 const getLeavePolicy = async () => {
     const [rows] = await database_1.pool.execute(`SELECT exclude_sundays_from_leave, daily_leave_cap
@@ -64,7 +65,7 @@ const checkDailyLeaveCap = async (startDate, endDate, dailyLeaveCap) => {
     const [overlapping] = await database_1.pool.execute(`SELECT lr.start_date, lr.end_date
      FROM leave_requests lr
      JOIN leave_types lt ON lr.leave_type_id = lt.id
-     WHERE lr.status IN ('submitted', 'approved')
+     WHERE lr.status IN ('submitted', 'cleared', 'approved')
      AND lt.bypasses_leave_cap = FALSE
      AND lr.start_date <= ? AND lr.end_date >= ?`, [endDate, startDate]);
     const existingRanges = overlapping.map((r) => ({
@@ -101,6 +102,78 @@ const calculateLeaveDays = (startDate, endDate, excludeSundays) => {
     }
     return count;
 };
+router.get('/pending-for-me', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.checkPermission)('leave:clear'), async (_req, res) => {
+    try {
+        const [rows] = await database_1.pool.execute(`SELECT lr.*, u.full_name AS user_name, lt.name AS leave_type_name
+       FROM leave_requests lr JOIN users u ON lr.user_id = u.id
+       JOIN leave_types lt ON lr.leave_type_id = lt.id
+       WHERE lr.status = 'submitted' ORDER BY lr.created_at ASC`);
+        return res.json({ success: true, data: { leaveRequests: rows } });
+    }
+    catch (error) {
+        console.error('Get pending leave clearances error:', error);
+        return res.status(500).json({ success: false, message: 'Internal server error' });
+    }
+});
+router.get('/cleared', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.checkPermission)('leave:approve'), async (_req, res) => {
+    try {
+        const [rows] = await database_1.pool.execute(`SELECT lr.*, u.full_name AS user_name, lt.name AS leave_type_name,
+              clr.full_name AS cleared_by_name
+       FROM leave_requests lr JOIN users u ON lr.user_id = u.id
+       JOIN leave_types lt ON lr.leave_type_id = lt.id
+       LEFT JOIN users clr ON lr.cleared_by = clr.id
+       WHERE lr.status = 'cleared' ORDER BY lr.cleared_at ASC`);
+        return res.json({ success: true, data: { leaveRequests: rows } });
+    }
+    catch (error) {
+        console.error('Get cleared leave requests error:', error);
+        return res.status(500).json({ success: false, message: 'Internal server error' });
+    }
+});
+router.put('/:id/clear', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.checkPermission)('leave:clear'), async (req, res) => {
+    try {
+        const requestId = Number(req.params.id);
+        if (!Number.isInteger(requestId) || requestId < 1)
+            return res.status(400).json({ success: false, message: 'Invalid leave request ID' });
+        const [result] = await database_1.pool.execute(`UPDATE leave_requests SET status = 'cleared', cleared_by = ?, cleared_at = NOW()
+       WHERE id = ? AND status = 'submitted'`, [req.currentUser?.id, requestId]);
+        if (!result.affectedRows)
+            return res.status(409).json({ success: false, message: 'Request is no longer awaiting manager clearance' });
+        const leaveRequest = await leave_request_model_1.default.findById(requestId);
+        try {
+            const [approverRows] = await database_1.pool.execute(`SELECT DISTINCT u.id, u.full_name
+         FROM users u
+         LEFT JOIN roles_permissions rp ON u.role_id = rp.role_id AND rp.permission = 'leave:approve'
+         LEFT JOIN user_permissions up ON u.id = up.user_id AND up.permission = 'leave:approve'
+         WHERE u.status = 'active' AND u.deleted_at IS NULL
+           AND (up.allow_deny = 'allow' OR (up.allow_deny IS NULL AND rp.allow_deny = 'allow'))`);
+            if (approverRows.length) {
+                const { NotificationService } = await Promise.resolve().then(() => __importStar(require('../services/notification.service')));
+                const notificationService = new NotificationService();
+                for (const approver of approverRows) {
+                    await notificationService.queueNotification(approver.id, 'leave_request_pending', {
+                        approver_name: approver.full_name,
+                        staff_name: leaveRequest?.user_name || 'Employee',
+                        leave_type: leaveRequest?.leave_type_name || 'Leave',
+                        start_date: leaveRequest?.start_date,
+                        end_date: leaveRequest?.end_date,
+                        days: leaveRequest?.days_requested,
+                        reason: leaveRequest?.reason,
+                        company_name: process.env.APP_NAME || 'Our Company'
+                    });
+                }
+            }
+        }
+        catch (notificationError) {
+            console.error('Error notifying HR about cleared leave request:', notificationError);
+        }
+        return res.json({ success: true, message: 'Leave request cleared for HR review', data: { leaveRequest } });
+    }
+    catch (error) {
+        console.error('Clear leave request error:', error);
+        return res.status(500).json({ success: false, message: 'Internal server error' });
+    }
+});
 router.get('/', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.checkPermission)('leave:read'), async (req, res) => {
     try {
         const { userId, status, limit = 20, page = 1 } = req.query;
@@ -186,7 +259,7 @@ router.get('/balance', auth_middleware_1.authenticateJWT, async (req, res) => {
         console.log(`[Leave Balance] Found ${allocations.length} allocations for user ${userId}`);
         const [pendingRequests] = await database_1.pool.execute(`SELECT leave_type_id, SUM(days_requested) as pending_days
        FROM leave_requests
-       WHERE user_id = ? AND status IN ('submitted', 'pending')
+       WHERE user_id = ? AND status IN ('submitted', 'cleared', 'pending')
        GROUP BY leave_type_id`, [userId]);
         const pendingMap = new Map();
         pendingRequests.forEach((row) => {
@@ -422,7 +495,7 @@ router.post('/', auth_middleware_1.authenticateJWT, upload_middleware_1.upload.a
         const allocation = allocations[0];
         const [pendingRows] = await database_1.pool.execute(`SELECT COALESCE(SUM(days_requested), 0) as pending_days
        FROM leave_requests
-       WHERE user_id = ? AND leave_type_id = ? AND status IN ('submitted', 'pending') AND id != ?`, [userId, leave_type_id, -1]);
+       WHERE user_id = ? AND leave_type_id = ? AND status IN ('submitted', 'cleared', 'pending') AND id != ?`, [userId, leave_type_id, -1]);
         const pendingDays = parseFloat(pendingRows[0].pending_days);
         const remainingDays = allocation.allocated_days - allocation.used_days + allocation.carried_over_days - pendingDays;
         const leavePolicy = await getLeavePolicy();
@@ -456,7 +529,7 @@ router.post('/', auth_middleware_1.authenticateJWT, upload_middleware_1.upload.a
         const [overlappingRequests] = await database_1.pool.execute(`SELECT id, start_date, end_date, status 
        FROM leave_requests 
        WHERE user_id = ? 
-       AND status IN ('submitted', 'approved')
+       AND status IN ('submitted', 'cleared', 'approved')
        AND (
          (start_date <= ? AND end_date >= ?) 
          OR (start_date <= ? AND end_date >= ?)
@@ -487,8 +560,10 @@ router.post('/', auth_middleware_1.authenticateJWT, upload_middleware_1.upload.a
             try {
                 const [approverRows] = await database_1.pool.execute(`SELECT DISTINCT u.id, u.full_name, u.email
            FROM users u
-           INNER JOIN roles_permissions rp ON u.role_id = rp.role_id
-           WHERE rp.permission = 'leave:approve' AND rp.allow_deny = 'allow' AND u.status = 'active'`);
+           LEFT JOIN roles_permissions rp ON u.role_id = rp.role_id AND rp.permission = 'leave:clear'
+           LEFT JOIN user_permissions up ON u.id = up.user_id AND up.permission = 'leave:clear'
+           WHERE u.status = 'active' AND u.deleted_at IS NULL
+             AND (up.allow_deny = 'allow' OR (up.allow_deny IS NULL AND rp.allow_deny = 'allow'))`);
                 if (approverRows.length > 0) {
                     const { NotificationService } = await Promise.resolve().then(() => __importStar(require('../services/notification.service')));
                     const notificationService = new NotificationService();
@@ -532,7 +607,7 @@ router.post('/', auth_middleware_1.authenticateJWT, upload_middleware_1.upload.a
         });
     }
 });
-router.put('/:id', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.checkPermission)('leave:update'), async (req, res, next) => {
+router.put('/:id', auth_middleware_1.authenticateJWT, async (req, res, next) => {
     try {
         const idParam = req.params.id;
         const idStr = Array.isArray(idParam) ? idParam[0] : idParam;
@@ -541,6 +616,18 @@ router.put('/:id', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.chec
         }
         const leaveRequestId = parseInt(idStr);
         const { status, reason } = req.body;
+        if (status === 'approved' || status === 'rejected') {
+            const permission = await permission_service_1.default.hasPermissionAny(req.currentUser?.id, ['leave:approve']);
+            if (!permission.hasPermission) {
+                return res.status(403).json({ success: false, message: 'Insufficient permissions. Required: leave:approve', requiredPermission: 'leave:approve' });
+            }
+        }
+        else {
+            const permission = await permission_service_1.default.hasPermissionAny(req.currentUser?.id, ['leave:update']);
+            if (!permission.hasPermission) {
+                return res.status(403).json({ success: false, message: 'Insufficient permissions. Required: leave:update', requiredPermission: 'leave:update' });
+            }
+        }
         if (isNaN(leaveRequestId)) {
             return res.status(400).json({
                 success: false,
@@ -553,6 +640,9 @@ router.put('/:id', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.chec
                 success: false,
                 message: 'Leave request not found'
             });
+        }
+        if ((status === 'approved' || status === 'rejected') && existingRequest.status !== 'cleared') {
+            return res.status(409).json({ success: false, message: 'A manager must clear this leave request before HR can decide it' });
         }
         if (status && !['approved', 'rejected', 'cancelled'].includes(status)) {
             return res.status(400).json({
@@ -614,6 +704,27 @@ router.put('/:id', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.chec
                         request_id: existingRequest.id,
                         company_name: process.env.APP_NAME || 'Our Company'
                     });
+                }
+            }
+            if (status === 'rejected' && !isRefunding) {
+                try {
+                    const { NotificationService } = await Promise.resolve().then(() => __importStar(require('../services/notification.service')));
+                    const notificationService = new NotificationService();
+                    await notificationService.queueNotification(existingRequest.user_id, 'leave_request_rejected', {
+                        staff_name: existingRequest.user_name || 'Employee',
+                        leave_type: existingRequest.leave_type_name || 'Leave',
+                        start_date: existingRequest.start_date,
+                        end_date: existingRequest.end_date,
+                        days: existingRequest.days_requested,
+                        approver_name: req.currentUser?.full_name || 'Approver',
+                        rejection_date: new Date().toISOString().split('T')[0],
+                        rejection_reason: reason || 'No reason provided',
+                        request_id: existingRequest.id,
+                        company_name: process.env.APP_NAME || 'Our Company'
+                    });
+                }
+                catch (notificationError) {
+                    console.error('Error notifying employee about leave rejection:', notificationError);
                 }
             }
             await connection.commit();

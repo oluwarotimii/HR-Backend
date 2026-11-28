@@ -5,7 +5,8 @@ export interface ShiftException {
   user_id: number;
   shift_assignment_id: number | null;
   exception_date: Date;
-  exception_type: 'early_release' | 'late_start' | 'day_off' | 'special_schedule' | 'holiday_work';
+  exception_type: string;
+  destination_branch_id?: number | null;
   original_start_time: string | null;
   original_end_time: string | null;
   new_start_time: string | null;
@@ -24,7 +25,8 @@ export interface ShiftExceptionInput {
   user_id: number;
   shift_assignment_id?: number | null;
   exception_date: Date;
-  exception_type: 'early_release' | 'late_start' | 'day_off' | 'special_schedule' | 'holiday_work';
+  exception_type: string;
+  destination_branch_id?: number | null;
   original_start_time?: string | null;
   original_end_time?: string | null;
   new_start_time?: string | null;
@@ -32,6 +34,7 @@ export interface ShiftExceptionInput {
   new_break_duration_minutes?: number;
   reason?: string | null;
   approved_by?: number | null;
+  approved_at?: Date | null;
   status?: 'pending' | 'approved' | 'rejected' | 'active' | 'expired';
   created_by: number;
 }
@@ -39,7 +42,8 @@ export interface ShiftExceptionInput {
 export interface ShiftExceptionUpdate {
   shift_assignment_id?: number | null;
   exception_date?: Date;
-  exception_type?: 'early_release' | 'late_start' | 'day_off' | 'special_schedule' | 'holiday_work';
+  exception_type?: string;
+  destination_branch_id?: number | null;
   original_start_time?: string | null;
   original_end_time?: string | null;
   new_start_time?: string | null;
@@ -47,6 +51,7 @@ export interface ShiftExceptionUpdate {
   new_break_duration_minutes?: number;
   reason?: string | null;
   approved_by?: number | null;
+  approved_at?: Date | null;
   status?: 'pending' | 'approved' | 'rejected' | 'active' | 'expired';
 }
 
@@ -123,7 +128,7 @@ class ShiftExceptionModel {
 
   static async findByDate(userId: number, date: Date): Promise<ShiftException | null> {
     const [rows] = await pool.execute(
-      `SELECT * FROM ${this.tableName} WHERE user_id = ? AND exception_date = ? AND status = 'active'`,
+      `SELECT * FROM ${this.tableName} WHERE user_id = ? AND exception_date = ? AND status IN ('active', 'approved')`,
       [userId, date]
     );
     return (rows as ShiftException[])[0] || null;
@@ -146,8 +151,9 @@ class ShiftExceptionModel {
       `INSERT INTO ${this.tableName} (
         user_id, shift_assignment_id, exception_date, exception_type,
         original_start_time, original_end_time, new_start_time, new_end_time,
-        new_break_duration_minutes, reason, approved_by, status, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        new_break_duration_minutes, reason, approved_by, approved_at, status, created_by,
+        destination_branch_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         exceptionData.user_id,
         exceptionData.shift_assignment_id || null,
@@ -160,8 +166,10 @@ class ShiftExceptionModel {
         exceptionData.new_break_duration_minutes || 0,
         exceptionData.reason || null,
         exceptionData.approved_by || null,
+        exceptionData.approved_at || null,
         exceptionData.status || 'pending',
-        exceptionData.created_by
+        exceptionData.created_by,
+        exceptionData.destination_branch_id || null
       ]
     );
 
@@ -192,6 +200,11 @@ class ShiftExceptionModel {
     if (exceptionData.exception_type !== undefined) {
       updates.push('exception_type = ?');
       values.push(exceptionData.exception_type);
+    }
+
+    if (exceptionData.destination_branch_id !== undefined) {
+      updates.push('destination_branch_id = ?');
+      values.push(exceptionData.destination_branch_id || null);
     }
 
     if (exceptionData.original_start_time !== undefined) {
@@ -227,6 +240,11 @@ class ShiftExceptionModel {
     if (exceptionData.approved_by !== undefined) {
       updates.push('approved_by = ?');
       values.push(exceptionData.approved_by);
+    }
+
+    if (exceptionData.approved_at !== undefined) {
+      updates.push('approved_at = ?');
+      values.push(exceptionData.approved_at);
     }
 
     if (exceptionData.status !== undefined) {

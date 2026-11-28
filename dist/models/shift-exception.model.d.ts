@@ -3,7 +3,8 @@ export interface ShiftException {
     user_id: number;
     shift_assignment_id: number | null;
     exception_date: Date;
-    exception_type: 'early_release' | 'late_start' | 'day_off' | 'special_schedule' | 'holiday_work';
+    exception_type: string;
+    destination_branch_id?: number | null;
     original_start_time: string | null;
     original_end_time: string | null;
     new_start_time: string | null;
@@ -21,7 +22,8 @@ export interface ShiftExceptionInput {
     user_id: number;
     shift_assignment_id?: number | null;
     exception_date: Date;
-    exception_type: 'early_release' | 'late_start' | 'day_off' | 'special_schedule' | 'holiday_work';
+    exception_type: string;
+    destination_branch_id?: number | null;
     original_start_time?: string | null;
     original_end_time?: string | null;
     new_start_time?: string | null;
@@ -29,13 +31,15 @@ export interface ShiftExceptionInput {
     new_break_duration_minutes?: number;
     reason?: string | null;
     approved_by?: number | null;
+    approved_at?: Date | null;
     status?: 'pending' | 'approved' | 'rejected' | 'active' | 'expired';
     created_by: number;
 }
 export interface ShiftExceptionUpdate {
     shift_assignment_id?: number | null;
     exception_date?: Date;
-    exception_type?: 'early_release' | 'late_start' | 'day_off' | 'special_schedule' | 'holiday_work';
+    exception_type?: string;
+    destination_branch_id?: number | null;
     original_start_time?: string | null;
     original_end_time?: string | null;
     new_start_time?: string | null;
@@ -43,6 +47,7 @@ export interface ShiftExceptionUpdate {
     new_break_duration_minutes?: number;
     reason?: string | null;
     approved_by?: number | null;
+    approved_at?: Date | null;
     status?: 'pending' | 'approved' | 'rejected' | 'active' | 'expired';
 }
 declare class ShiftExceptionModel {

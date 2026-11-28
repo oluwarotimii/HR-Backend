@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
 import ShiftExceptionModel, { ShiftExceptionInput } from '../models/shift-exception.model';
 import StaffModel from '../models/staff.model';
+import BranchModel from '../models/branch.model';
+import { pool } from '../config/database';
 import { ShiftSchedulingService } from '../services/shift-scheduling.service';
 
 class ShiftExceptionController {
@@ -17,6 +19,7 @@ class ShiftExceptionController {
         new_start_time,
         new_end_time,
         new_break_duration_minutes,
+        destination_branch_id,
         reason,
         is_recurring,
         day_of_week,
@@ -31,12 +34,49 @@ class ShiftExceptionController {
         });
       }
 
+      if (exception_type === 'branch_posting' && (!destination_branch_id || !new_start_time || !new_end_time)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Branch posting requires destination_branch_id, new_start_time, and new_end_time'
+        });
+      }
+      if (exception_type === 'branch_posting' && !(await BranchModel.findById(Number(destination_branch_id)))) {
+        return res.status(400).json({ success: false, message: 'Destination branch was not found' });
+      }
+      if (exception_type === 'travel_excused' && (new_start_time || new_end_time)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Business travel is excused duty and does not use shift times or attendance punches'
+        });
+      }
+      if (exception_type === 'site_work' && !String(reason || '').trim()) {
+        return res.status(400).json({ success: false, message: 'Site work requires the approved site name or address for HR cross-checking' });
+      }
+
       // Verify user exists and has staff record
       const staff = await StaffModel.findByUserId(user_id);
       if (!staff) {
         return res.status(404).json({
           success: false,
           message: 'User not found or does not have a staff record'
+        });
+      }
+
+      const dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+      const exceptionDateString = String(exception_date).split('T')[0];
+      const dayName = dayNames[new Date(`${exceptionDateString}T00:00:00Z`).getUTCDay()];
+      const [calendarRows]: any = await pool.execute(
+        `SELECT bwd.is_working_day, COALESCE(setype.allows_closed_day, 0) AS allows_closed_day
+         FROM staff s
+         LEFT JOIN branch_working_days bwd ON bwd.branch_id = s.branch_id AND bwd.day_of_week = ?
+         LEFT JOIN shift_exception_types setype ON setype.code = ?
+         WHERE s.user_id = ? LIMIT 1`,
+        [dayName, exception_type, user_id]
+      );
+      if (calendarRows.length && !calendarRows[0].is_working_day && !calendarRows[0].allows_closed_day && exception_type !== 'day_off') {
+        return res.status(409).json({
+          success: false,
+          message: `The staff member's home branch is closed on ${dayName}. This exception cannot create duty on that day. Use an approved branch posting for temporary work.`
         });
       }
 
@@ -60,10 +100,13 @@ class ShiftExceptionController {
         user_id,
         exception_date: new Date(exception_date),
         exception_type,
+        destination_branch_id: destination_branch_id || null,
         new_start_time: new_start_time || null,
         new_end_time: new_end_time || null,
         new_break_duration_minutes: new_break_duration_minutes || 0,
         reason: reason || null,
+        approved_by: req.currentUser?.id || null,
+        approved_at: new Date(),
         created_by: req.currentUser?.id || user_id,
         status: 'active' // Auto-approve for now
       };

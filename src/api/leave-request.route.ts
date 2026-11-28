@@ -7,6 +7,7 @@ import LeaveAllocationModel from '../models/leave-allocation.model';
 import AttachmentService from '../services/attachment.service';
 import { ShiftSchedulingService } from '../services/shift-scheduling.service';
 import { pool } from '../config/database';
+import PermissionService from '../services/permission.service';
 
 const router = Router();
 
@@ -46,7 +47,7 @@ const checkDailyLeaveCap = async (
     `SELECT lr.start_date, lr.end_date
      FROM leave_requests lr
      JOIN leave_types lt ON lr.leave_type_id = lt.id
-     WHERE lr.status IN ('submitted', 'approved')
+     WHERE lr.status IN ('submitted', 'cleared', 'approved')
      AND lt.bypasses_leave_cap = FALSE
      AND lr.start_date <= ? AND lr.end_date >= ?`,
     [endDate, startDate]
@@ -95,6 +96,83 @@ const calculateLeaveDays = (startDate: Date, endDate: Date, excludeSundays: bool
 };
 
 // GET /api/leave/requests - Get all leave requests (with filters)
+router.get('/pending-for-me', authenticateJWT, checkPermission('leave:clear'), async (_req: Request, res: Response) => {
+  try {
+    const [rows]: any = await pool.execute(
+      `SELECT lr.*, u.full_name AS user_name, lt.name AS leave_type_name
+       FROM leave_requests lr JOIN users u ON lr.user_id = u.id
+       JOIN leave_types lt ON lr.leave_type_id = lt.id
+       WHERE lr.status = 'submitted' ORDER BY lr.created_at ASC`
+    );
+    return res.json({ success: true, data: { leaveRequests: rows } });
+  } catch (error) {
+    console.error('Get pending leave clearances error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error' });
+  }
+});
+
+router.get('/cleared', authenticateJWT, checkPermission('leave:approve'), async (_req: Request, res: Response) => {
+  try {
+    const [rows]: any = await pool.execute(
+      `SELECT lr.*, u.full_name AS user_name, lt.name AS leave_type_name,
+              clr.full_name AS cleared_by_name
+       FROM leave_requests lr JOIN users u ON lr.user_id = u.id
+       JOIN leave_types lt ON lr.leave_type_id = lt.id
+       LEFT JOIN users clr ON lr.cleared_by = clr.id
+       WHERE lr.status = 'cleared' ORDER BY lr.cleared_at ASC`
+    );
+    return res.json({ success: true, data: { leaveRequests: rows } });
+  } catch (error) {
+    console.error('Get cleared leave requests error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error' });
+  }
+});
+
+router.put('/:id/clear', authenticateJWT, checkPermission('leave:clear'), async (req: Request, res: Response) => {
+  try {
+    const requestId = Number(req.params.id);
+    if (!Number.isInteger(requestId) || requestId < 1) return res.status(400).json({ success: false, message: 'Invalid leave request ID' });
+    const [result]: any = await pool.execute(
+      `UPDATE leave_requests SET status = 'cleared', cleared_by = ?, cleared_at = NOW()
+       WHERE id = ? AND status = 'submitted'`, [req.currentUser?.id, requestId]
+    );
+    if (!result.affectedRows) return res.status(409).json({ success: false, message: 'Request is no longer awaiting manager clearance' });
+    const leaveRequest = await LeaveRequestModel.findById(requestId);
+    try {
+      const [approverRows]: any = await pool.execute(
+        `SELECT DISTINCT u.id, u.full_name
+         FROM users u
+         LEFT JOIN roles_permissions rp ON u.role_id = rp.role_id AND rp.permission = 'leave:approve'
+         LEFT JOIN user_permissions up ON u.id = up.user_id AND up.permission = 'leave:approve'
+         WHERE u.status = 'active' AND u.deleted_at IS NULL
+           AND (up.allow_deny = 'allow' OR (up.allow_deny IS NULL AND rp.allow_deny = 'allow'))`
+      );
+      if (approverRows.length) {
+        const { NotificationService } = await import('../services/notification.service');
+        const notificationService = new NotificationService();
+        for (const approver of approverRows) {
+          await notificationService.queueNotification(approver.id, 'leave_request_pending', {
+            approver_name: approver.full_name,
+            staff_name: leaveRequest?.user_name || 'Employee',
+            leave_type: leaveRequest?.leave_type_name || 'Leave',
+            start_date: leaveRequest?.start_date,
+            end_date: leaveRequest?.end_date,
+            days: leaveRequest?.days_requested,
+            reason: leaveRequest?.reason,
+            company_name: process.env.APP_NAME || 'Our Company'
+          });
+        }
+      }
+    } catch (notificationError) {
+      console.error('Error notifying HR about cleared leave request:', notificationError);
+    }
+    return res.json({ success: true, message: 'Leave request cleared for HR review', data: { leaveRequest } });
+  } catch (error) {
+    console.error('Clear leave request error:', error);
+    return res.status(500).json({ success: false, message: 'Internal server error' });
+  }
+});
+
 router.get('/', authenticateJWT, checkPermission('leave:read'), async (req: Request, res: Response) => {
   try {
     const {
@@ -223,7 +301,7 @@ router.get('/balance', authenticateJWT, async (req: Request, res: Response) => {
     const [pendingRequests]: any = await pool.execute(
       `SELECT leave_type_id, SUM(days_requested) as pending_days
        FROM leave_requests
-       WHERE user_id = ? AND status IN ('submitted', 'pending')
+       WHERE user_id = ? AND status IN ('submitted', 'cleared', 'pending')
        GROUP BY leave_type_id`,
       [userId]
     );
@@ -554,7 +632,7 @@ router.post(
     const [pendingRows]: any = await pool.execute(
       `SELECT COALESCE(SUM(days_requested), 0) as pending_days
        FROM leave_requests
-       WHERE user_id = ? AND leave_type_id = ? AND status IN ('submitted', 'pending') AND id != ?`,
+       WHERE user_id = ? AND leave_type_id = ? AND status IN ('submitted', 'cleared', 'pending') AND id != ?`,
       [userId, leave_type_id, -1]
     );
 
@@ -604,7 +682,7 @@ router.post(
       `SELECT id, start_date, end_date, status 
        FROM leave_requests 
        WHERE user_id = ? 
-       AND status IN ('submitted', 'approved')
+       AND status IN ('submitted', 'cleared', 'approved')
        AND (
          (start_date <= ? AND end_date >= ?) 
          OR (start_date <= ? AND end_date >= ?)
@@ -648,13 +726,15 @@ router.post(
 
       await connection.commit();
 
-      // Send notification to users with leave:approve permission
+      // Notify the manager-clearance audience first.
       try {
         const [approverRows]: any = await pool.execute(
           `SELECT DISTINCT u.id, u.full_name, u.email
            FROM users u
-           INNER JOIN roles_permissions rp ON u.role_id = rp.role_id
-           WHERE rp.permission = 'leave:approve' AND rp.allow_deny = 'allow' AND u.status = 'active'`
+           LEFT JOIN roles_permissions rp ON u.role_id = rp.role_id AND rp.permission = 'leave:clear'
+           LEFT JOIN user_permissions up ON u.id = up.user_id AND up.permission = 'leave:clear'
+           WHERE u.status = 'active' AND u.deleted_at IS NULL
+             AND (up.allow_deny = 'allow' OR (up.allow_deny IS NULL AND rp.allow_deny = 'allow'))`
         );
 
         if (approverRows.length > 0) {
@@ -704,7 +784,7 @@ router.post(
 });
 
 // PUT /api/leave/:id - Update leave request
-router.put('/:id', authenticateJWT, checkPermission('leave:update'), async (req: Request, res: Response, next: NextFunction) => {
+router.put('/:id', authenticateJWT, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const idParam = req.params.id;
     const idStr = Array.isArray(idParam) ? idParam[0] : idParam;
@@ -716,6 +796,20 @@ router.put('/:id', authenticateJWT, checkPermission('leave:update'), async (req:
 
     const leaveRequestId = parseInt(idStr);
     const { status, reason } = req.body;
+
+    // Only users with leave:approve may perform the HR decision, and only after
+    // a manager has cleared the request. leave:update remains for cancellation.
+    if (status === 'approved' || status === 'rejected') {
+      const permission = await PermissionService.hasPermissionAny(req.currentUser?.id, ['leave:approve']);
+      if (!permission.hasPermission) {
+        return res.status(403).json({ success: false, message: 'Insufficient permissions. Required: leave:approve', requiredPermission: 'leave:approve' });
+      }
+    } else {
+      const permission = await PermissionService.hasPermissionAny(req.currentUser?.id, ['leave:update']);
+      if (!permission.hasPermission) {
+        return res.status(403).json({ success: false, message: 'Insufficient permissions. Required: leave:update', requiredPermission: 'leave:update' });
+      }
+    }
 
     if (isNaN(leaveRequestId)) {
       return res.status(400).json({
@@ -732,6 +826,10 @@ router.put('/:id', authenticateJWT, checkPermission('leave:update'), async (req:
         success: false,
         message: 'Leave request not found'
       });
+    }
+
+    if ((status === 'approved' || status === 'rejected') && existingRequest.status !== 'cleared') {
+      return res.status(409).json({ success: false, message: 'A manager must clear this leave request before HR can decide it' });
     }
 
     // Only allow status updates (not date changes after submission)
@@ -841,6 +939,29 @@ router.put('/:id', authenticateJWT, checkPermission('leave:update'), async (req:
               company_name: process.env.APP_NAME || 'Our Company'
             }
           );
+        }
+      }
+
+      // A first-time HR rejection is from the cleared state, so no allocation
+      // refund runs above; still notify the employee about the decision.
+      if (status === 'rejected' && !isRefunding) {
+        try {
+          const { NotificationService } = await import('../services/notification.service');
+          const notificationService = new NotificationService();
+          await notificationService.queueNotification(existingRequest.user_id, 'leave_request_rejected', {
+            staff_name: existingRequest.user_name || 'Employee',
+            leave_type: existingRequest.leave_type_name || 'Leave',
+            start_date: existingRequest.start_date,
+            end_date: existingRequest.end_date,
+            days: existingRequest.days_requested,
+            approver_name: req.currentUser?.full_name || 'Approver',
+            rejection_date: new Date().toISOString().split('T')[0],
+            rejection_reason: reason || 'No reason provided',
+            request_id: existingRequest.id,
+            company_name: process.env.APP_NAME || 'Our Company'
+          });
+        } catch (notificationError) {
+          console.error('Error notifying employee about leave rejection:', notificationError);
         }
       }
 

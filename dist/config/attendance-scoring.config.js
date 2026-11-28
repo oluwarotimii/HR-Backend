@@ -12,6 +12,8 @@ exports.ATTENDANCE_STATUS_POINTS = {
     leave: 0,
     holiday: 0,
     weekend: 0,
+    off: 0,
+    excused: 0,
 };
 function buildPointsCaseSql(columnRef) {
     const whens = Object.entries(exports.ATTENDANCE_STATUS_POINTS)

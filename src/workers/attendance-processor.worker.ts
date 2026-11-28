@@ -55,6 +55,7 @@ class AttendanceProcessorWorker {
       let absentProcessedCount = 0;
       let leaveProcessedCount = 0;
       let holidayProcessedCount = 0;
+      let excusedProcessedCount = 0;
       let skippedCount = 0;
 
       for (const userId of userIds) {
@@ -62,6 +63,7 @@ class AttendanceProcessorWorker {
         switch (outcome) {
           case 'skipped': skippedCount++; break;
           case 'holiday': holidayProcessedCount++; break;
+          case 'excused': excusedProcessedCount++; break;
           case 'leave': leaveProcessedCount++; break;
           case 'weekend': case 'off': skippedCount++; break; // count off-days as skipped for summary
           case 'absent': absentProcessedCount++; break;
@@ -69,15 +71,17 @@ class AttendanceProcessorWorker {
       }
 
       const result = {
-        processed: absentProcessedCount + leaveProcessedCount + skippedCount,
+        processed: absentProcessedCount + leaveProcessedCount + holidayProcessedCount + excusedProcessedCount + skippedCount,
         absent: absentProcessedCount,
         leave: leaveProcessedCount,
+        excused: excusedProcessedCount,
         skipped: skippedCount
       };
 
       console.log(`${logPrefix} Attendance processing completed for ${dateStr}`);
       console.log(`${logPrefix} - Absent marked: ${absentProcessedCount}`);
       console.log(`${logPrefix} - Leave marked: ${leaveProcessedCount}`);
+      console.log(`${logPrefix} - Excused duty marked: ${excusedProcessedCount}`);
       console.log(`${logPrefix} - Skipped (already processed or no shift): ${skippedCount}`);
 
       return result;
@@ -102,7 +106,7 @@ class AttendanceProcessorWorker {
   static async processAttendanceForUser(
     userId: number,
     date: Date
-  ): Promise<'skipped' | 'holiday' | 'leave' | 'weekend' | 'off' | 'absent'> {
+  ): Promise<'skipped' | 'holiday' | 'leave' | 'weekend' | 'off' | 'absent' | 'excused'> {
     const existingAttendance = await AttendanceModel.findByUserIdAndDate(userId, date);
     if (existingAttendance) {
       return 'skipped';
@@ -125,6 +129,24 @@ class AttendanceProcessorWorker {
         notes: effectiveSchedule.schedule_note
       });
       return 'holiday';
+    }
+
+    // Approved travel is excused duty: record the approval for audit, but do
+    // not fabricate check-in/out punches or mark the employee absent.
+    if (effectiveSchedule?.schedule_type === 'excused_travel') {
+      await AttendanceModel.create({
+        user_id: userId,
+        date,
+        status: 'excused' as any,
+        check_in_time: null,
+        check_out_time: null,
+        location_coordinates: null,
+        location_verified: false,
+        location_address: null,
+        notes: effectiveSchedule.schedule_note,
+        shift_exception_id: effectiveSchedule.exception_id || null
+      });
+      return 'excused';
     }
 
     // Check if user has approved leave on this date
@@ -194,7 +216,9 @@ class AttendanceProcessorWorker {
       location_coordinates: null,
       location_verified: false,
       location_address: null,
-      notes: 'Scheduled shift but no check-in recorded'
+        notes: 'Scheduled shift but no check-in recorded',
+        shift_exception_id: effectiveSchedule.exception_id || null,
+        worked_branch_id: effectiveSchedule.destination_branch_id || undefined
     });
     return 'absent';
   }

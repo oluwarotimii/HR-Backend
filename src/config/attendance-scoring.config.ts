@@ -22,6 +22,8 @@ export const ATTENDANCE_STATUS_POINTS: Record<ScorableAttendanceStatus, number> 
   leave: 0,
   holiday: 0,
   weekend: 0,
+  off: 0,
+  excused: 0,
 };
 
 /**

@@ -53,7 +53,7 @@ class ShiftExceptionModel {
         return rows;
     }
     static async findByDate(userId, date) {
-        const [rows] = await database_1.pool.execute(`SELECT * FROM ${this.tableName} WHERE user_id = ? AND exception_date = ? AND status = 'active'`, [userId, date]);
+        const [rows] = await database_1.pool.execute(`SELECT * FROM ${this.tableName} WHERE user_id = ? AND exception_date = ? AND status IN ('active', 'approved')`, [userId, date]);
         return rows[0] || null;
     }
     static async findByDateRange(userId, startDate, endDate) {
@@ -68,8 +68,9 @@ class ShiftExceptionModel {
         const [result] = await database_1.pool.execute(`INSERT INTO ${this.tableName} (
         user_id, shift_assignment_id, exception_date, exception_type,
         original_start_time, original_end_time, new_start_time, new_end_time,
-        new_break_duration_minutes, reason, approved_by, status, created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        new_break_duration_minutes, reason, approved_by, approved_at, status, created_by,
+        destination_branch_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
             exceptionData.user_id,
             exceptionData.shift_assignment_id || null,
             exceptionData.exception_date,
@@ -81,8 +82,10 @@ class ShiftExceptionModel {
             exceptionData.new_break_duration_minutes || 0,
             exceptionData.reason || null,
             exceptionData.approved_by || null,
+            exceptionData.approved_at || null,
             exceptionData.status || 'pending',
-            exceptionData.created_by
+            exceptionData.created_by,
+            exceptionData.destination_branch_id || null
         ]);
         const insertedId = result.insertId;
         const createdItem = await this.findById(insertedId);
@@ -105,6 +108,10 @@ class ShiftExceptionModel {
         if (exceptionData.exception_type !== undefined) {
             updates.push('exception_type = ?');
             values.push(exceptionData.exception_type);
+        }
+        if (exceptionData.destination_branch_id !== undefined) {
+            updates.push('destination_branch_id = ?');
+            values.push(exceptionData.destination_branch_id || null);
         }
         if (exceptionData.original_start_time !== undefined) {
             updates.push('original_start_time = ?');
@@ -133,6 +140,10 @@ class ShiftExceptionModel {
         if (exceptionData.approved_by !== undefined) {
             updates.push('approved_by = ?');
             values.push(exceptionData.approved_by);
+        }
+        if (exceptionData.approved_at !== undefined) {
+            updates.push('approved_at = ?');
+            values.push(exceptionData.approved_at);
         }
         if (exceptionData.status !== undefined) {
             updates.push('status = ?');

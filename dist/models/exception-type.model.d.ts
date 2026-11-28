@@ -11,6 +11,10 @@ export interface ExceptionType {
     is_active: boolean;
     is_system: boolean;
     sort_order: number;
+    behavior?: string;
+    allows_closed_day?: boolean;
+    requires_punches?: boolean;
+    requires_gps?: boolean;
     created_at: Date;
     updated_at: Date;
 }

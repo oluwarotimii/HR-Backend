@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { authenticateJWT, checkPermission } from '../middleware/auth.middleware';
 import ShiftExceptionModel from '../models/shift-exception.model';
 import { ShiftSchedulingService } from '../services/shift-scheduling.service';
+import { pool } from '../config/database';
 
 const router = Router();
 
@@ -38,7 +39,7 @@ router.post('/bulk', authenticateJWT, checkPermission('shift:create'), async (re
         }
 
         // Validate exception type
-        const validTypes = ['early_release', 'late_start', 'day_off', 'special_schedule', 'holiday_work'];
+        const validTypes = ['early_release', 'late_start', 'day_off', 'special_schedule', 'holiday_work', 'site_work', 'travel_excused', 'branch_posting'];
         if (!validTypes.includes(exc.exception_type)) {
           errors.push({
             exception: exc,
@@ -47,8 +48,24 @@ router.post('/bulk', authenticateJWT, checkPermission('shift:create'), async (re
           continue;
         }
 
+        const dateKey = String(exc.exception_date).split('T')[0];
+        const dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+        const dayName = dayNames[new Date(`${dateKey}T00:00:00Z`).getUTCDay()];
+        const [calendarRows]: any = await pool.execute(
+          `SELECT bwd.is_working_day, COALESCE(st.allows_closed_day, 0) AS allows_closed_day
+           FROM staff s
+           LEFT JOIN branch_working_days bwd ON bwd.branch_id = s.branch_id AND bwd.day_of_week = ?
+           LEFT JOIN shift_exception_types st ON st.code = ?
+           WHERE s.user_id = ? LIMIT 1`,
+          [dayName, exc.exception_type, exc.user_id]
+        );
+        if (calendarRows.length && !calendarRows[0].is_working_day && !calendarRows[0].allows_closed_day && exc.exception_type !== 'day_off') {
+          errors.push({ exception: exc, error: `Branch is closed on ${dayName}. Only an approved closed-day posting can schedule work.` });
+          continue;
+        }
+
         // For holiday_work or special_schedule, validate times
-        if (['holiday_work', 'special_schedule'].includes(exc.exception_type)) {
+        if (['holiday_work', 'special_schedule', 'branch_posting'].includes(exc.exception_type)) {
           if (!exc.new_start_time || !exc.new_end_time) {
             errors.push({
               exception: exc,
@@ -74,6 +91,7 @@ router.post('/bulk', authenticateJWT, checkPermission('shift:create'), async (re
           shift_assignment_id: exc.shift_assignment_id || null,
           exception_date: new Date(exc.exception_date),
           exception_type: exc.exception_type,
+          destination_branch_id: exc.destination_branch_id || null,
           original_start_time: exc.original_start_time || null,
           original_end_time: exc.original_end_time || null,
           new_start_time: exc.new_start_time || null,
@@ -81,9 +99,23 @@ router.post('/bulk', authenticateJWT, checkPermission('shift:create'), async (re
           new_break_duration_minutes: exc.new_break_duration_minutes || 30,
           reason: exc.reason || exc.notes || null,
           approved_by: exc.approved_by || req.currentUser?.id,
+          approved_at: ['active', 'approved'].includes(exc.status || 'active') ? new Date() : null,
           status: exc.status || 'active',
           created_by: req.currentUser?.id || 1
         };
+
+        if (exc.exception_type === 'branch_posting' && !exc.destination_branch_id) {
+          errors.push({ exception: exc, error: 'destination_branch_id is required for branch posting' });
+          continue;
+        }
+        if (exc.exception_type === 'site_work' && !String(exc.reason || exc.notes || '').trim()) {
+          errors.push({ exception: exc, error: 'Site work requires the approved site name or address for HR cross-checking' });
+          continue;
+        }
+        if (exc.exception_type === 'travel_excused' && (exc.new_start_time || exc.new_end_time)) {
+          errors.push({ exception: exc, error: 'Business travel is excused duty and does not use shift times or punches' });
+          continue;
+        }
 
         const created = await ShiftExceptionModel.create(exceptionData);
         createdExceptions.push(created);
@@ -214,6 +246,7 @@ async function createBulkExceptions(exceptions: any[], createdBy?: number) {
         new_break_duration_minutes: exc.new_break_duration_minutes || 30,
         reason: exc.reason || null,
         approved_by: createdBy,
+        approved_at: ['active', 'approved'].includes(exc.status || 'active') ? new Date() : null,
         status: exc.status || 'active',
         created_by: createdBy || 1
       };

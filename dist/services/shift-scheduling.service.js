@@ -22,28 +22,27 @@ class ShiftSchedulingService {
     static async getEffectiveScheduleForDate(userId, date) {
         try {
             const dateStr = date.toISOString().split('T')[0];
-            const [exceptions] = await database_1.pool.execute(`SELECT se.new_start_time, se.new_end_time, se.new_break_duration_minutes, se.exception_type, se.reason
+            const [exceptions] = await database_1.pool.execute(`SELECT se.id, se.new_start_time, se.new_end_time, se.new_break_duration_minutes,
+                se.exception_type, se.reason, se.destination_branch_id,
+                COALESCE(st.behavior, 'schedule_adjustment') AS behavior,
+                COALESCE(st.allows_closed_day, 0) AS allows_closed_day,
+                COALESCE(st.requires_punches, 1) AS requires_punches,
+                COALESCE(st.requires_gps, 1) AS requires_gps
          FROM shift_exceptions se
-         WHERE se.user_id = ? AND se.exception_date = ? AND se.status = 'active'`, [userId, dateStr]);
-            if (exceptions.length > 0) {
-                const exception = exceptions[0];
-                return {
-                    start_time: exception.new_start_time,
-                    end_time: exception.new_end_time,
-                    break_duration_minutes: exception.new_break_duration_minutes,
-                    schedule_type: `exception_${exception.exception_type}`,
-                    schedule_note: exception.reason || `Special schedule for ${exception.exception_type}`
-                };
-            }
-            const [holidays] = await database_1.pool.execute(`SELECT * FROM holidays WHERE date = ? AND (branch_id IS NULL OR branch_id = (SELECT branch_id FROM staff WHERE user_id = ?))`, [dateStr, userId]);
+         LEFT JOIN shift_exception_types st ON st.code = se.exception_type
+         WHERE se.user_id = ? AND se.exception_date = ? AND se.status IN ('active', 'approved')`, [userId, dateStr]);
+            const exception = exceptions[0];
+            const [holidays] = await database_1.pool.execute(`SELECT * FROM holidays WHERE date = ? AND (branch_id IS NULL OR branch_id = COALESCE(?, (SELECT branch_id FROM staff WHERE user_id = ?)))`, [dateStr, exception?.destination_branch_id || null, userId]);
             if (holidays.length > 0) {
-                return {
-                    start_time: null,
-                    end_time: null,
-                    break_duration_minutes: 0,
-                    schedule_type: 'holiday',
-                    schedule_note: `Holiday: ${holidays[0].holiday_name}`
-                };
+                if (!exception?.allows_closed_day) {
+                    return {
+                        start_time: null,
+                        end_time: null,
+                        break_duration_minutes: 0,
+                        schedule_type: 'holiday',
+                        schedule_note: `Holiday: ${holidays[0].holiday_name}`
+                    };
+                }
             }
             const [leaveHistory] = await database_1.pool.execute(`SELECT id
          FROM leave_history
@@ -97,6 +96,12 @@ class ShiftSchedulingService {
              WHERE branch_id = ? AND day_of_week = ?`, [branch_id, dayName]);
                     if (branchHours.length > 0) {
                         if (branchHours[0].is_working_day) {
+                            if (exception?.behavior === 'day_off' || exception?.exception_type === 'day_off') {
+                                return { start_time: null, end_time: null, break_duration_minutes: 0, schedule_type: 'exception_day_off', schedule_note: exception.reason || 'Approved day off' };
+                            }
+                            if (exception?.behavior === 'excused' || exception?.exception_type === 'travel_excused') {
+                                return { start_time: null, end_time: null, break_duration_minutes: 0, schedule_type: 'excused_travel', schedule_note: exception.reason || 'Approved business travel; no punches required', exception_id: exception.id };
+                            }
                             const branchResult = {
                                 start_time: branchHours[0].start_time,
                                 end_time: branchHours[0].end_time,
@@ -111,9 +116,32 @@ class ShiftSchedulingService {
                                     branchResult.schedule_note += ' (Last Saturday - adjusted start time)';
                                 }
                             }
+                            if (exception && (['late_start', 'early_release', 'special_schedule', 'site_work', 'holiday_work', 'branch_posting'].includes(exception.exception_type) || exception.behavior === 'schedule_adjustment' || exception.behavior === 'site_work' || exception.behavior === 'branch_posting')) {
+                                return {
+                                    ...branchResult,
+                                    start_time: exception.new_start_time || branchResult.start_time,
+                                    end_time: exception.new_end_time || branchResult.end_time,
+                                    break_duration_minutes: exception.new_break_duration_minutes ?? branchResult.break_duration_minutes,
+                                    schedule_type: `exception_${exception.behavior === 'site_work' ? 'site_work' : exception.behavior === 'branch_posting' ? 'branch_posting' : exception.exception_type}`,
+                                    schedule_note: exception.reason || `Approved ${exception.exception_type.replace('_', ' ')}`,
+                                    exception_id: exception.id,
+                                    destination_branch_id: exception.destination_branch_id || null
+                                };
+                            }
                             return branchResult;
                         }
                         else {
+                            if (exception?.allows_closed_day && exception.new_start_time && exception.new_end_time) {
+                                return {
+                                    start_time: exception.new_start_time,
+                                    end_time: exception.new_end_time,
+                                    break_duration_minutes: exception.new_break_duration_minutes || 0,
+                                    schedule_type: `exception_${exception.behavior === 'site_work' ? 'site_work' : exception.behavior === 'branch_posting' ? 'branch_posting' : exception.exception_type}`,
+                                    schedule_note: exception.reason || 'Approved posting overrides the branch closed day',
+                                    exception_id: exception.id,
+                                    destination_branch_id: exception.destination_branch_id || null
+                                };
+                            }
                             return {
                                 start_time: null,
                                 end_time: null,
@@ -280,13 +308,23 @@ class ShiftSchedulingService {
             correctStatus = 'leave';
             note = effectiveSchedule.schedule_note;
         }
+        else if (effectiveSchedule?.schedule_type === 'excused_travel') {
+            correctStatus = 'excused';
+            note = effectiveSchedule.schedule_note;
+        }
         else if (!effectiveSchedule || !effectiveSchedule.start_time || !effectiveSchedule.end_time) {
             const isWeekend = date.getDay() === 0 || date.getDay() === 6;
             correctStatus = isWeekend ? 'weekend' : 'off';
             note = effectiveSchedule?.schedule_note || (isWeekend ? 'Weekend' : 'Off day');
         }
         else {
-            return null;
+            if (['weekend', 'off'].includes(currentStatus)) {
+                correctStatus = 'absent';
+                note = 'Scheduled duty; no check-in recorded';
+            }
+            else {
+                return null;
+            }
         }
         if (correctStatus === currentStatus)
             return null;
@@ -341,6 +379,10 @@ class ShiftSchedulingService {
             }
             else if (effectiveSchedule?.schedule_type === 'leave') {
                 correctStatus = 'leave';
+                note = effectiveSchedule.schedule_note;
+            }
+            else if (effectiveSchedule?.schedule_type === 'excused_travel') {
+                correctStatus = 'excused';
                 note = effectiveSchedule.schedule_note;
             }
             else {
