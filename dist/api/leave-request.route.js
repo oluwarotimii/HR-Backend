@@ -104,18 +104,22 @@ const calculateLeaveDays = (startDate, endDate, excludeSundays) => {
 };
 router.get('/pending-for-me', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.checkPermission)('leave:clear'), async (req, res) => {
     try {
+        const branchScoped = ![1, 3].includes(Number(req.currentUser?.role_id));
         const branchId = Number(req.currentUser?.branch_id);
-        if (!Number.isInteger(branchId) || branchId < 1) {
+        if (branchScoped && (!Number.isInteger(branchId) || branchId < 1)) {
             return res.status(403).json({ success: false, message: 'A branch must be assigned before you can clear leave requests.' });
         }
-        const [rows] = await database_1.pool.execute(`SELECT lr.*, u.full_name AS user_name, lt.name AS leave_type_name
+        const query = `
+       SELECT lr.*, u.full_name AS user_name, lt.name AS leave_type_name
        FROM leave_requests lr JOIN users u ON lr.user_id = u.id
        JOIN leave_types lt ON lr.leave_type_id = lt.id
        JOIN staff s ON s.user_id = lr.user_id
-       WHERE lr.status = 'submitted' AND s.branch_id = ?
+       WHERE lr.status = 'submitted'
+         ${branchScoped ? 'AND s.branch_id = ?' : ''}
          AND LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended')
          AND s.deleted_at IS NULL
-       ORDER BY lr.created_at ASC`, [branchId]);
+       ORDER BY lr.created_at ASC`;
+        const [rows] = await database_1.pool.execute(query, branchScoped ? [branchId] : []);
         return res.json({ success: true, data: { leaveRequests: rows } });
     }
     catch (error) {
@@ -143,19 +147,24 @@ router.put('/:id/clear', auth_middleware_1.authenticateJWT, (0, auth_middleware_
         const requestId = Number(req.params.id);
         if (!Number.isInteger(requestId) || requestId < 1)
             return res.status(400).json({ success: false, message: 'Invalid leave request ID' });
+        const branchScoped = ![1, 3].includes(Number(req.currentUser?.role_id));
         const branchId = Number(req.currentUser?.branch_id);
-        if (!Number.isInteger(branchId) || branchId < 1) {
+        if (branchScoped && (!Number.isInteger(branchId) || branchId < 1)) {
             return res.status(403).json({ success: false, message: 'A branch must be assigned before you can clear leave requests.' });
         }
+        const scopeClause = branchScoped ? 'AND s.branch_id = ?' : '';
+        const params = branchScoped
+            ? [req.currentUser?.id, requestId, branchId]
+            : [req.currentUser?.id, requestId];
         const [result] = await database_1.pool.execute(`UPDATE leave_requests SET status = 'cleared', cleared_by = ?, cleared_at = NOW()
        WHERE id = ? AND status = 'submitted'
          AND EXISTS (
            SELECT 1 FROM staff s WHERE s.user_id = leave_requests.user_id
-             AND s.branch_id = ? AND LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended')
+             ${scopeClause} AND LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended')
              AND s.deleted_at IS NULL
-         )`, [req.currentUser?.id, requestId, branchId]);
+         )`, params);
         if (!result.affectedRows)
-            return res.status(404).json({ success: false, message: 'Pending leave request not found in your branch.' });
+            return res.status(404).json({ success: false, message: branchScoped ? 'Pending leave request not found in your branch.' : 'Pending leave request not found.' });
         const leaveRequest = await leave_request_model_1.default.findById(requestId);
         try {
             const [approverRows] = await database_1.pool.execute(`SELECT DISTINCT u.id, u.full_name

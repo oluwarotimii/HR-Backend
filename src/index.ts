@@ -186,6 +186,7 @@ const knownOrigins = [
   'https://tms.femtechaccess.com.ng',
   'http://localhost:5173',
   'http://localhost:5174',
+  'http://localhost:5175',
 ];
 const envOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
   .split(',')
