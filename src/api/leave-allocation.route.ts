@@ -22,7 +22,7 @@ router.get('/by-staff', authenticateJWT, checkPermission('leave_allocation:read'
 
     // Match ordinary staff pickers: exclude inactive, terminated, and soft-deleted
     // employee records from allocation cards while keeping their allocations intact.
-    const conditions = ["s.status NOT IN ('inactive', 'terminated')", 's.deleted_at IS NULL'];
+    const conditions = ["LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended')", 's.deleted_at IS NULL', "LOWER(u.status) = 'active'"];
     const filterParams: any[] = [];
     if (userId) { conditions.push('la.user_id = ?'); filterParams.push(parseInt(userId as string)); }
     if (leaveTypeId) { conditions.push('la.leave_type_id = ?'); filterParams.push(parseInt(leaveTypeId as string)); }
@@ -57,6 +57,7 @@ router.get('/by-staff', authenticateJWT, checkPermission('leave_allocation:read'
        FROM leave_allocations la
        LEFT JOIN users u ON la.user_id = u.id
        LEFT JOIN leave_types lt ON la.leave_type_id = lt.id
+       LEFT JOIN staff s ON s.user_id = la.user_id
        ${whereClause}`,
       filterParams
     );

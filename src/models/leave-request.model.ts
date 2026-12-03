@@ -1,4 +1,3 @@
-import { Pool } from 'mysql2/promise';
 import { pool } from '../config/database';
 
 export interface LeaveRequest {
@@ -55,7 +54,8 @@ class LeaveRequestModel {
     userId?: number,
     status?: string,
     page: number = 1,
-    limit: number = 20
+    limit: number = 20,
+    branchId?: number
   ): Promise<{ data: LeaveRequest[]; total: number; totalPages: number }> {
     const offset = (page - 1) * limit;
 
@@ -64,7 +64,7 @@ class LeaveRequestModel {
                  FROM ${this.tableName} lr
                  JOIN users u ON lr.user_id = u.id
                  JOIN leave_types lt ON lr.leave_type_id = lt.id
-                 LEFT JOIN users clr ON lr.cleared_by = clr.id`;
+                 LEFT JOIN users clr ON lr.cleared_by = clr.id${branchId === undefined ? '' : '\n                 JOIN staff s ON s.user_id = lr.user_id'}`;
 
     const conditions: string[] = [];
     const params: any[] = [];
@@ -77,6 +77,12 @@ class LeaveRequestModel {
       conditions.push('lr.status = ?');
       params.push(status);
     }
+    if (branchId !== undefined) {
+      conditions.push('s.branch_id = ?');
+      params.push(branchId);
+      conditions.push("LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended')");
+      conditions.push('s.deleted_at IS NULL');
+    }
 
     if (conditions.length > 0) {
       query += ' WHERE ' + conditions.join(' AND ');
@@ -88,7 +94,7 @@ class LeaveRequestModel {
     const [rows] = await pool.execute(query, params);
 
     // Get total count
-    let countQuery = `SELECT COUNT(*) as total FROM ${this.tableName} lr`;
+    let countQuery = `SELECT COUNT(*) as total FROM ${this.tableName} lr${branchId === undefined ? '' : ' JOIN staff s ON s.user_id = lr.user_id'}`;
     const countParams: any[] = [...params.slice(0, params.length - 2)]; // Exclude LIMIT and OFFSET
 
     if (conditions.length > 0) {

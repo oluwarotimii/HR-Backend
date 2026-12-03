@@ -24,9 +24,12 @@ class StaffModel {
         if (status && status !== 'all') {
             conditions.push('s.status = ?');
             params.push(status);
+            if (status === 'active')
+                conditions.push("u.status = 'active'");
         }
         else if (!status) {
             conditions.push("s.status NOT IN ('inactive', 'terminated')");
+            conditions.push("u.status NOT IN ('inactive', 'terminated')");
         }
         if (search) {
             conditions.push('(u.full_name LIKE ? OR u.email LIKE ? OR s.employee_id LIKE ? OR s.designation LIKE ?)');

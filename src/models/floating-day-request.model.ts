@@ -52,19 +52,24 @@ class FloatingDayRequestModel {
     return rows as any[];
   }
 
-  static async findAll(status?: string): Promise<any[]> {
+  static async findAll(status?: string, branchId?: number): Promise<any[]> {
     let query = `SELECT fdr.*, tob.program_name, u.full_name as user_name,
                         clr.full_name as cleared_by_name, apr.full_name as approved_by_name
                  FROM ${this.tableName} fdr
                  JOIN users u ON fdr.user_id = u.id
                  LEFT JOIN time_off_banks tob ON fdr.time_off_bank_id = tob.id
                  LEFT JOIN users clr ON fdr.cleared_by = clr.id
-                 LEFT JOIN users apr ON fdr.approved_by = apr.id`;
+                 LEFT JOIN users apr ON fdr.approved_by = apr.id${branchId === undefined ? '' : '\n                 JOIN staff s ON s.user_id = fdr.user_id'}`;
     const params: any[] = [];
 
     if (status) {
       query += ' WHERE fdr.status = ?';
       params.push(status);
+    }
+    if (branchId !== undefined) {
+      query += status ? ' AND' : ' WHERE';
+      query += " s.branch_id = ? AND LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended') AND s.deleted_at IS NULL";
+      params.push(branchId);
     }
 
     query += ' ORDER BY fdr.created_at DESC';
@@ -72,14 +77,17 @@ class FloatingDayRequestModel {
     return rows as any[];
   }
 
-  static async findPendingForManager(): Promise<any[]> {
+  static async findPendingForManager(branchId: number): Promise<any[]> {
     const [rows] = await pool.execute(
       `SELECT fdr.*, tob.program_name, u.full_name as user_name
        FROM ${this.tableName} fdr
        JOIN users u ON fdr.user_id = u.id
+       JOIN staff s ON s.user_id = fdr.user_id
        LEFT JOIN time_off_banks tob ON fdr.time_off_bank_id = tob.id
-       WHERE fdr.status = 'pending'
-       ORDER BY fdr.created_at DESC`
+       WHERE fdr.status = 'pending' AND s.branch_id = ?
+         AND LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended')
+         AND s.deleted_at IS NULL
+       ORDER BY fdr.created_at DESC`, [branchId]
     );
     return rows as any[];
   }
@@ -99,7 +107,8 @@ class FloatingDayRequestModel {
   static async updateStatus(
     id: number,
     status: string,
-    extra: Record<string, any> = {}
+    extra: Record<string, any> = {},
+    branchId?: number
   ): Promise<boolean> {
     const setClauses: string[] = ['status = ?'];
     const values: any[] = [status];
@@ -125,8 +134,14 @@ class FloatingDayRequestModel {
     }
 
     values.push(id);
+    const branchScope = branchId === undefined ? '' : ` AND EXISTS (
+      SELECT 1 FROM staff s WHERE s.user_id = ${this.tableName}.user_id
+        AND s.branch_id = ? AND LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended')
+        AND s.deleted_at IS NULL
+    )`;
+    if (branchId !== undefined) values.push(branchId);
     const result: any = await pool.execute(
-      `UPDATE ${this.tableName} SET ${setClauses.join(', ')} WHERE id = ?`,
+      `UPDATE ${this.tableName} SET ${setClauses.join(', ')} WHERE id = ?${branchScope}`,
       values
     );
     return result.affectedRows > 0;

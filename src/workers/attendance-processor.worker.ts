@@ -1,12 +1,8 @@
 import { pool } from '../config/database';
 import AttendanceModel from '../models/attendance.model';
-import HolidayModel from '../models/holiday.model';
 import LeaveHistoryModel from '../models/leave-history.model';
-import LeaveRequestModel from '../models/leave-request.model';
 import { ShiftSchedulingService } from '../services/shift-scheduling.service';
-import BranchModel from '../models/branch.model';
-import BranchWorkingDaysModel from '../models/branch-working-days.model';
-import StaffModel from '../models/staff.model';
+import { getBranchLocalClock } from '../utils/branch-timezone.util';
 
 /**
  * Attendance Processor Worker
@@ -261,32 +257,36 @@ class AttendanceProcessorWorker {
       this.isRunning = true;
       const now = new Date();
       
-      // Use HH:mm format for comparison
-      const currentTime = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-      
-      const year = now.getFullYear();
-      const month = String(now.getMonth() + 1).padStart(2, '0');
-      const day = String(now.getDate()).padStart(2, '0');
-      const todayStr = `${year}-${month}-${day}`;
-
-      console.log(`[Auto-Mark] Checking for branches with auto-mark time: ${currentTime}`);
-
-      // Get all branches with auto-mark enabled for this time
+      // Evaluate the schedule in each branch's own timezone. Comparing every
+      // branch to the server clock can mark attendance against yesterday/today
+      // incorrectly when a deployment or branch uses a different timezone.
       const [branches]: any = await pool.execute(`
         SELECT id, name, code, auto_mark_absent_time, auto_mark_absent_timezone
         FROM branches
         WHERE auto_mark_absent_enabled = TRUE
-          AND auto_mark_absent_time = ?
-      `, [currentTime]);
+      `);
 
-      if (branches.length === 0) {
+      const dueBranches = branches.flatMap((branch: any) => {
+        const timezone = branch.auto_mark_absent_timezone || 'Africa/Lagos';
+        try {
+          const localClock = getBranchLocalClock(now, timezone);
+          const scheduledTime = String(branch.auto_mark_absent_time || '').slice(0, 5);
+          return localClock.time === scheduledTime ? [{ branch, ...localClock }] : [];
+        } catch (error) {
+          console.error(`[Auto-Mark] Invalid timezone for branch ${branch.name}: ${timezone}`, error);
+          return [];
+        }
+      });
+
+      if (dueBranches.length === 0) {
         this.isRunning = false;
         return;
       }
 
-      console.log(`[Auto-Mark] Found ${branches.length} branch(es) scheduled for auto-mark at ${currentTime}`);
+      console.log(`[Auto-Mark] Found ${dueBranches.length} branch(es) scheduled for auto-mark`);
 
-      for (const branch of branches) {
+      for (const due of dueBranches) {
+        const { branch, date: todayStr } = due;
         const branchKey = `${branch.id}-${todayStr}`;
         
         // Skip if this branch was already processed for today
@@ -299,8 +299,10 @@ class AttendanceProcessorWorker {
           console.log(`[Auto-Mark] Processing branch: ${branch.name} (${branch.code})`);
 
           // Process today's attendance for this branch
-          const today = new Date();
-          today.setHours(0, 0, 0, 0);
+          const [year, month, day] = todayStr.split('-').map(Number);
+          // A local-noon Date preserves the branch calendar date when the
+          // worker's server timezone differs from the branch timezone.
+          const today = new Date(year, month - 1, day, 12, 0, 0, 0);
 
           const result = await this.processAttendanceForDate(today, branch.id);
 
@@ -320,11 +322,10 @@ class AttendanceProcessorWorker {
 
       // Clean up old keys from the set periodically (e.g., keys not from today)
       if (this.processedBranchDates.size > 1000) {
-        for (const key of this.processedBranchDates) {
-          if (!key.endsWith(todayStr)) {
-            this.processedBranchDates.delete(key);
-          }
-        }
+        // This is only a short-lived in-memory guard; attendance record
+        // existence is the durable idempotency check. Clear the cache once
+        // it grows rather than assuming every branch shares a calendar date.
+        this.processedBranchDates.clear();
       }
 
     } catch (error) {

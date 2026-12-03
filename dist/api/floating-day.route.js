@@ -61,7 +61,13 @@ router.get('/', auth_middleware_1.authenticateJWT, async (req, res) => {
         const hasReadAll = await hasPermission(userId, 'floating_day:read');
         if (hasReadAll) {
             const status = typeof req.query.status === 'string' ? req.query.status : undefined;
-            const requests = await floating_day_request_model_1.default.findAll(status);
+            const canClear = await hasPermission(userId, 'floating_day:clear');
+            const branchScoped = canClear && ![1, 3].includes(Number(req.currentUser?.role_id));
+            const branchId = Number(req.currentUser?.branch_id);
+            if (branchScoped && (!Number.isInteger(branchId) || branchId < 1)) {
+                return res.status(403).json({ success: false, message: 'A branch must be assigned before you can view manager time-off requests.' });
+            }
+            const requests = await floating_day_request_model_1.default.findAll(status, branchScoped ? branchId : undefined);
             return res.json({ success: true, data: { requests } });
         }
         const requests = await floating_day_request_model_1.default.findByUserId(userId);
@@ -74,7 +80,11 @@ router.get('/', auth_middleware_1.authenticateJWT, async (req, res) => {
 });
 router.get('/pending-for-me', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.checkPermission)('floating_day:clear'), async (req, res) => {
     try {
-        const requests = await floating_day_request_model_1.default.findPendingForManager();
+        const branchId = Number(req.currentUser?.branch_id);
+        if (!Number.isInteger(branchId) || branchId < 1) {
+            return res.status(403).json({ success: false, message: 'A branch must be assigned before you can clear time-off requests.' });
+        }
+        const requests = await floating_day_request_model_1.default.findPendingForManager(branchId);
         return res.json({ success: true, data: { requests } });
     }
     catch (error) {
@@ -147,16 +157,23 @@ router.post('/', auth_middleware_1.authenticateJWT, async (req, res) => {
         try {
             const { NotificationService } = await Promise.resolve().then(() => __importStar(require('../services/notification.service')));
             const notificationService = new NotificationService();
-            const [clearers] = await database_1.pool.execute(`SELECT DISTINCT s.reporting_manager_id as id, u.full_name
-         FROM staff s
-         JOIN users u ON u.id = s.reporting_manager_id
-         WHERE s.user_id = ? AND s.reporting_manager_id IS NOT NULL
-           AND u.status = 'active' AND u.deleted_at IS NULL
+            const [clearers] = await database_1.pool.execute(`SELECT DISTINCT manager.id, manager.full_name
+         FROM users manager
+         INNER JOIN roles_permissions rp ON manager.role_id = rp.role_id
+         LEFT JOIN user_permissions up ON manager.id = up.user_id AND up.permission = 'floating_day:clear'
+         JOIN staff requester ON requester.user_id = ?
+         WHERE rp.permission = 'floating_day:clear'
+           AND (up.allow_deny = 'allow' OR (up.allow_deny IS NULL AND rp.allow_deny = 'allow'))
+           AND manager.branch_id = requester.branch_id
+           AND manager.status = 'active' AND manager.deleted_at IS NULL
          UNION
-         SELECT DISTINCT u.id, u.full_name
-         FROM users u
-         INNER JOIN roles_permissions rp ON u.role_id = rp.role_id
-         WHERE rp.permission = 'floating_day:clear' AND rp.allow_deny = 'allow' AND u.status = 'active' AND u.deleted_at IS NULL`, [userId]);
+         SELECT DISTINCT manager.id, manager.full_name
+         FROM users manager
+         INNER JOIN user_permissions up ON manager.id = up.user_id
+         JOIN staff requester ON requester.user_id = ?
+         WHERE up.permission = 'floating_day:clear' AND up.allow_deny = 'allow'
+           AND manager.branch_id = requester.branch_id
+           AND manager.status = 'active' AND manager.deleted_at IS NULL`, [userId, userId, userId]);
             for (const clearer of clearers) {
                 await notificationService.queueNotification(clearer.id, 'leave_request_pending', {
                     approver_name: clearer.full_name,
@@ -188,6 +205,10 @@ router.put('/:id/clear', auth_middleware_1.authenticateJWT, (0, auth_middleware_
     try {
         const requestId = parseInt(req.params.id);
         const clearerId = req.currentUser.id;
+        const branchId = Number(req.currentUser?.branch_id);
+        if (!Number.isInteger(branchId) || branchId < 1) {
+            return res.status(403).json({ success: false, message: 'A branch must be assigned before you can clear time-off requests.' });
+        }
         const request = await floating_day_request_model_1.default.findById(requestId);
         if (!request) {
             return res.status(404).json({ success: false, message: 'Request not found' });
@@ -198,7 +219,9 @@ router.put('/:id/clear', auth_middleware_1.authenticateJWT, (0, auth_middleware_
                 message: `Cannot clear a request with status: ${request.status}`
             });
         }
-        await floating_day_request_model_1.default.updateStatus(requestId, 'cleared', { cleared_by: clearerId });
+        const updated = await floating_day_request_model_1.default.updateStatus(requestId, 'cleared', { cleared_by: clearerId }, branchId);
+        if (!updated)
+            return res.status(404).json({ success: false, message: 'Pending time-off request not found in your branch.' });
         try {
             const { NotificationService } = await Promise.resolve().then(() => __importStar(require('../services/notification.service')));
             const notificationService = new NotificationService();
@@ -238,10 +261,12 @@ router.put('/:id/approve', auth_middleware_1.authenticateJWT, (0, auth_middlewar
         if (request.status === 'approved') {
             return res.status(400).json({ success: false, message: 'Already approved' });
         }
-        if (request.status !== 'cleared' && request.status !== 'pending') {
+        if (request.status !== 'cleared') {
             return res.status(400).json({
                 success: false,
-                message: `Cannot approve a request with status: ${request.status}`
+                message: request.status === 'pending'
+                    ? 'A manager must clear this request before HR can approve it'
+                    : `Cannot approve a request with status: ${request.status}`
             });
         }
         const [bankResult] = await database_1.pool.execute(`UPDATE time_off_banks

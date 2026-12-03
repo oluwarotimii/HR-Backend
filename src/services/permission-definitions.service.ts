@@ -17,6 +17,10 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
   { key: 'staff:update', category: 'Staff Management', description: 'Update staff information' },
   { key: 'staff:delete', category: 'Staff Management', description: 'Delete staff members' },
 
+  // Resignation and offboarding administration
+  { key: 'offboarding:manage', category: 'Staff Management', description: 'Review resignations and complete offboarding' },
+  { key: 'offboarding:questions:manage', category: 'Staff Management', description: 'Manage offboarding questionnaire questions' },
+
   // User Management Permissions
   { key: 'users:create', category: 'User Management', description: 'Create new user accounts' },
   { key: 'users:read', category: 'User Management', description: 'View user information' },

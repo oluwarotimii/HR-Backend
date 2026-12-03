@@ -3,14 +3,14 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const database_1 = require("../config/database");
 class LeaveRequestModel {
     static tableName = 'leave_requests';
-    static async findAll(userId, status, page = 1, limit = 20) {
+    static async findAll(userId, status, page = 1, limit = 20, branchId) {
         const offset = (page - 1) * limit;
         let query = `SELECT lr.*, u.full_name as user_name, lt.name as leave_type_name,
                         clr.full_name as cleared_by_name
                  FROM ${this.tableName} lr
                  JOIN users u ON lr.user_id = u.id
                  JOIN leave_types lt ON lr.leave_type_id = lt.id
-                 LEFT JOIN users clr ON lr.cleared_by = clr.id`;
+                 LEFT JOIN users clr ON lr.cleared_by = clr.id${branchId === undefined ? '' : '\n                 JOIN staff s ON s.user_id = lr.user_id'}`;
         const conditions = [];
         const params = [];
         if (userId) {
@@ -21,13 +21,19 @@ class LeaveRequestModel {
             conditions.push('lr.status = ?');
             params.push(status);
         }
+        if (branchId !== undefined) {
+            conditions.push('s.branch_id = ?');
+            params.push(branchId);
+            conditions.push("LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended')");
+            conditions.push('s.deleted_at IS NULL');
+        }
         if (conditions.length > 0) {
             query += ' WHERE ' + conditions.join(' AND ');
         }
         query += ' ORDER BY lr.created_at DESC LIMIT ? OFFSET ?';
         params.push(limit, offset);
         const [rows] = await database_1.pool.execute(query, params);
-        let countQuery = `SELECT COUNT(*) as total FROM ${this.tableName} lr`;
+        let countQuery = `SELECT COUNT(*) as total FROM ${this.tableName} lr${branchId === undefined ? '' : ' JOIN staff s ON s.user_id = lr.user_id'}`;
         const countParams = [...params.slice(0, params.length - 2)];
         if (conditions.length > 0) {
             countQuery += ' WHERE ' + conditions.join(' AND ');

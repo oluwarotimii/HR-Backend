@@ -266,12 +266,16 @@ class StaffModel {
     if (status && status !== 'all') {
       conditions.push('s.status = ?');
       params.push(status);
+      // A staff row can remain marked active after its linked login account was
+      // deactivated. Active staff pickers must require both records to be active.
+      if (status === 'active') conditions.push("u.status = 'active'");
     } else if (!status) {
       // No explicit status requested — deactivated/terminated staff shouldn't
       // appear in ordinary staff lists and pickers by default (attendance
       // filters, assignment dropdowns, etc). Pass status: 'all' explicitly
       // to opt into seeing everyone, e.g. the admin staff directory's "All" tab.
       conditions.push("s.status NOT IN ('inactive', 'terminated')");
+      conditions.push("u.status NOT IN ('inactive', 'terminated')");
     }
 
     if (search) {

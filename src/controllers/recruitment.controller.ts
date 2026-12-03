@@ -76,30 +76,34 @@ export const listOpeningApplications = async (req: Request, res: Response) => {
 };
 
 export const createSourcedApplication = async (req: Request, res: Response) => {
+  const file = (req as any).file as Express.Multer.File | undefined;
+  const discardResume = () => { if (file) fs.unlink(file.path, () => undefined); };
   try {
     const openingId = validId(req.params.openingId);
     const name = String(req.body.applicant_name || '').trim();
     const email = cleanEmail(req.body.applicant_email);
     const phone = String(req.body.applicant_phone || '').trim();
     if (!openingId || !name || name.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      discardResume();
       return res.status(400).json({ success: false, message: 'A valid opening, candidate name and email are required' });
     }
     const source = ['referral','sourced','direct'].includes(req.body.source) ? req.body.source : 'sourced';
+    const resumePath = file ? path.relative(process.cwd(), file.path) : null;
     const [openingRows]: any = await pool.execute(
       `SELECT jo.id,jo.status,rs.id AS stage_id FROM job_openings jo
        LEFT JOIN recruitment_stages rs ON rs.job_opening_id=jo.id AND rs.sort_order=1 AND rs.is_active=TRUE
        WHERE jo.id=?`, [openingId]
     );
-    if (!openingRows.length) return res.status(404).json({ success: false, message: 'Job opening not found' });
-    if (['filled','cancelled','archived'].includes(openingRows[0].status)) return res.status(409).json({ success: false, message: 'This opening is closed to new candidates' });
+    if (!openingRows.length) { discardResume(); return res.status(404).json({ success: false, message: 'Job opening not found' }); }
+    if (['filled','cancelled','archived'].includes(openingRows[0].status)) { discardResume(); return res.status(409).json({ success: false, message: 'This opening is closed to new candidates' }); }
     const [dupes]: any = await pool.execute('SELECT id FROM job_applications WHERE job_opening_id=? AND applicant_email=? AND decision <> \'withdrawn\' LIMIT 1', [openingId,email]);
-    if (dupes.length) return res.status(409).json({ success: false, message: 'This candidate already has an active application for the opening' });
+    if (dupes.length) { discardResume(); return res.status(409).json({ success: false, message: 'This candidate already has an active application for the opening' }); }
     const [insert]: any = await pool.execute(
       `INSERT INTO job_applications (job_opening_id,job_posting_id,applicant_name,applicant_email,applicant_phone,
-       applicant_location,experience_summary,education_summary,cover_letter,application_status,decision,source,current_stage_id,assigned_to)
-       VALUES (?,NULL,?,?,?,?,?,?,?,'under_review','pending',?,?,?)`,
+       applicant_location,experience_summary,education_summary,cover_letter,resume_file_path,application_status,decision,source,current_stage_id,assigned_to)
+       VALUES (?,NULL,?,?,?,?,?,?,?,?,'under_review','pending',?,?,?)`,
       [openingId,name,email,phone || null,req.body.applicant_location || null,req.body.experience_summary || null,
-       req.body.education_summary || null,req.body.cover_letter || null,source,openingRows[0].stage_id || null,validId(req.body.assigned_to)]
+       req.body.education_summary || null,req.body.cover_letter || null,resumePath,source,openingRows[0].stage_id || null,validId(req.body.assigned_to)]
     );
     await pool.execute(
       'INSERT INTO recruitment_stage_history (job_application_id,from_stage_id,to_stage_id,decision,explanation,changed_by) VALUES (?,NULL,?,\'pending\',?,?)',
@@ -107,6 +111,7 @@ export const createSourcedApplication = async (req: Request, res: Response) => {
     );
     return res.status(201).json({ success: true, data: { application_id: insert.insertId } });
   } catch (error) {
+    discardResume();
     console.error('Sourced candidate creation failed:', error);
     return res.status(500).json({ success: false, message: 'Could not add candidate' });
   }

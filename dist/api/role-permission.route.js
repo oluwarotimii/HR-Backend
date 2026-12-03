@@ -8,38 +8,13 @@ const auth_middleware_1 = require("../middleware/auth.middleware");
 const permission_middleware_1 = require("../middleware/permission.middleware");
 const role_permission_model_1 = __importDefault(require("../models/role-permission.model"));
 const role_model_1 = __importDefault(require("../models/role.model"));
+const permission_definitions_service_1 = require("../services/permission-definitions.service");
 const router = express_1.default.Router();
 router.get('/available', auth_middleware_1.authenticateJWT, (0, permission_middleware_1.checkPermission)('permissions.manage'), async (req, res) => {
     try {
-        const allPermissions = [
-            'staff.create', 'staff.read', 'staff.update', 'staff.delete',
-            'user.create', 'user.read', 'user.update', 'user.delete',
-            'user.terminate', 'user.permanent_delete', 'user.restore',
-            'role.create', 'role.read', 'role.update', 'role.delete',
-            'permission.manage',
-            'form.create', 'form.read', 'form.update', 'form.delete',
-            'form_submission.read', 'form_submission.update',
-            'leave.create', 'leave.read', 'leave.update', 'leave.delete',
-            'leave.approve',
-            'attendance.create', 'attendance.read', 'attendance.update', 'attendance.delete',
-            'attendance.manage',
-            'payroll.create', 'payroll.read', 'payroll.update', 'payroll.delete',
-            'payroll.manage',
-            'appraisal_template.create', 'appraisal_template.read', 'appraisal_template.update', 'appraisal_template.delete',
-            'metric.create', 'metric.read', 'metric.update', 'metric.delete',
-            'kpi.create', 'kpi.read', 'kpi.update', 'kpi.delete',
-            'target.create', 'target.read', 'target.update', 'target.delete',
-            'appraisal.create', 'appraisal.read', 'appraisal.update', 'appraisal.submit',
-            'performance.read',
-            'branch.create', 'branch.read', 'branch.update', 'branch.delete',
-            'document.upload', 'document.download',
-            'report.view', 'report.generate',
-            'setting.configure',
-            'audit.read'
-        ];
         res.json({
             success: true,
-            data: allPermissions
+            data: permission_definitions_service_1.PERMISSION_DEFINITIONS.map(({ key }) => key)
         });
     }
     catch (error) {

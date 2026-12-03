@@ -66,7 +66,32 @@ router.use(auth_middleware_1.authenticateJWT);
 router.get('/openings/:openingId/stages', (0, auth_middleware_1.checkPermission)('job_application:read'), recruitment_controller_1.getPipelineStages);
 router.post('/openings/:openingId/stages', (0, auth_middleware_1.checkPermission)('job_opening:update'), recruitment_controller_1.createPipelineStage);
 router.get('/openings/:openingId/applications', (0, auth_middleware_1.checkPermission)('job_application:read'), recruitment_controller_1.listOpeningApplications);
-router.post('/openings/:openingId/applications', (0, auth_middleware_1.checkPermission)('job_application:create'), recruitment_controller_1.createSourcedApplication);
+router.post('/openings/:openingId/applications', (0, auth_middleware_1.checkPermission)('job_application:create'), (req, res, next) => {
+    resumeUpload.single('resume')(req, res, error => {
+        if (error)
+            return res.status(400).json({ success: false, message: error.message || 'Invalid resume upload' });
+        const file = req.file;
+        if (file) {
+            const header = Buffer.alloc(8);
+            const fd = fs_1.default.openSync(file.path, 'r');
+            try {
+                fs_1.default.readSync(fd, header, 0, 8, 0);
+            }
+            finally {
+                fs_1.default.closeSync(fd);
+            }
+            const ext = path_1.default.extname(file.originalname).toLowerCase();
+            const valid = ext === '.pdf' ? header.toString('utf8', 0, 5) === '%PDF-'
+                : ext === '.doc' ? header[0] === 0xD0 && header[1] === 0xCF && header[2] === 0x11 && header[3] === 0xE0
+                    : header[0] === 0x50 && header[1] === 0x4B;
+            if (!valid) {
+                fs_1.default.unlink(file.path, () => undefined);
+                return res.status(400).json({ success: false, message: 'The uploaded file does not match its PDF, DOC, or DOCX file type' });
+            }
+        }
+        return next();
+    });
+}, recruitment_controller_1.createSourcedApplication);
 router.get('/applications/:applicationId', (0, auth_middleware_1.checkPermission)('job_application:read'), recruitment_controller_1.getApplicationDetails);
 router.patch('/applications/:applicationId/stage', (0, auth_middleware_1.checkPermission)('job_application:update'), recruitment_controller_1.changeApplicationStage);
 router.post('/applications/:applicationId/notes', (0, auth_middleware_1.checkPermission)('job_application:comment'), recruitment_controller_1.addInterviewNote);

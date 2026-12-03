@@ -3,68 +3,18 @@ import { authenticateJWT } from '../middleware/auth.middleware';
 import { checkPermission } from '../middleware/permission.middleware';
 import RolePermissionModel from '../models/role-permission.model';
 import RoleModel from '../models/role.model';
+import { PERMISSION_DEFINITIONS } from '../services/permission-definitions.service';
 
 const router = express.Router();
 
 // GET /api/permissions/available - Get all possible permissions in the system
 router.get('/available', authenticateJWT, checkPermission('permissions.manage'), async (req: Request, res: Response) => {
   try {
-    // Define all possible permissions in the system
-    const allPermissions = [
-      // Staff permissions
-      'staff.create', 'staff.read', 'staff.update', 'staff.delete',
-      
-      // User permissions
-      'user.create', 'user.read', 'user.update', 'user.delete',
-      'user.terminate', 'user.permanent_delete', 'user.restore',
-      
-      // Role permissions
-      'role.create', 'role.read', 'role.update', 'role.delete',
-      'permission.manage',
-      
-      // Form permissions
-      'form.create', 'form.read', 'form.update', 'form.delete',
-      'form_submission.read', 'form_submission.update',
-      
-      // Leave permissions
-      'leave.create', 'leave.read', 'leave.update', 'leave.delete',
-      'leave.approve',
-      
-      // Attendance permissions
-      'attendance.create', 'attendance.read', 'attendance.update', 'attendance.delete',
-      'attendance.manage',
-      
-      // Payroll permissions
-      'payroll.create', 'payroll.read', 'payroll.update', 'payroll.delete',
-      'payroll.manage',
-      
-      // Appraisal system permissions
-      'appraisal_template.create', 'appraisal_template.read', 'appraisal_template.update', 'appraisal_template.delete',
-      'metric.create', 'metric.read', 'metric.update', 'metric.delete',
-      'kpi.create', 'kpi.read', 'kpi.update', 'kpi.delete',
-      'target.create', 'target.read', 'target.update', 'target.delete',
-      'appraisal.create', 'appraisal.read', 'appraisal.update', 'appraisal.submit',
-      'performance.read',
-      
-      // Branch permissions
-      'branch.create', 'branch.read', 'branch.update', 'branch.delete',
-      
-      // Document permissions
-      'document.upload', 'document.download',
-      
-      // Report permissions
-      'report.view', 'report.generate',
-      
-      // Settings permissions
-      'setting.configure',
-      
-      // Audit permissions
-      'audit.read'
-    ];
-
     res.json({
       success: true,
-      data: allPermissions
+      // Keep the legacy endpoint's string-array contract, sourced from the
+      // same catalog used by role creation so newer features stay assignable.
+      data: PERMISSION_DEFINITIONS.map(({ key }) => key)
     });
   } catch (error) {
     console.error('Error fetching available permissions:', error);

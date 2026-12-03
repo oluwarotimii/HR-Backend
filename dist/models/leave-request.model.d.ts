@@ -44,7 +44,7 @@ export interface LeaveRequestUpdate {
 }
 declare class LeaveRequestModel {
     static tableName: string;
-    static findAll(userId?: number, status?: string, page?: number, limit?: number): Promise<{
+    static findAll(userId?: number, status?: string, page?: number, limit?: number, branchId?: number): Promise<{
         data: LeaveRequest[];
         total: number;
         totalPages: number;

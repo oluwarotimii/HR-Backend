@@ -2,12 +2,7 @@ import { Router, Request, Response } from 'express';
 import { authenticateJWT, checkPermission } from '../middleware/auth.middleware';
 import AttendanceModel from '../models/attendance.model';
 import AuditLogModel from '../models/audit-log.model';
-import ShiftTimingModel from '../models/shift-timing.model';
 import HolidayModel from '../models/holiday.model';
-import AttendanceLocationModel from '../models/attendance-location.model';
-import BranchModel from '../models/branch.model';
-import StaffModel from '../models/staff.model';
-import LeaveHistoryModel from '../models/leave-history.model';
 import { ShiftSchedulingService } from '../services/shift-scheduling.service';
 import AttendanceProcessorWorker from '../workers/attendance-processor.worker';
 import attendanceProcessRoutes from './attendance-process.route';
@@ -15,6 +10,7 @@ import attendanceSettingsRoutes from './attendance-settings.route';
 import attendanceCheckRoutes from './attendance-check.route';
 import branchTimeMappingRoutes from './branch-time-mapping.route';
 import attendanceLeaderboardRoutes from './attendance-leaderboard.route';
+import attendanceCreateRoutes from './attendance-create.route';
 import { pool } from '../config/database';
 
 const router = Router();
@@ -655,6 +651,15 @@ router.delete('/:id', authenticateJWT, checkPermission('attendance:delete'), asy
       });
     }
 
+    const isCentralAttendanceAdmin = [1, 3].includes(Number(req.currentUser?.role_id));
+    if (!isCentralAttendanceAdmin) {
+      const [staffRows]: any = await pool.execute('SELECT branch_id FROM staff WHERE user_id = ? AND deleted_at IS NULL LIMIT 1', [existingAttendance.user_id]);
+      const managerBranchId = Number(req.currentUser?.branch_id);
+      if (!staffRows.length || !managerBranchId || Number(staffRows[0].branch_id) !== managerBranchId) {
+        return res.status(403).json({ success: false, message: 'You can only edit attendance records for staff in your assigned branch.' });
+      }
+    }
+
     await AttendanceModel.delete(attendanceId);
 
     const currentUserId = req.currentUser?.id;
@@ -684,12 +689,12 @@ router.delete('/:id', authenticateJWT, checkPermission('attendance:delete'), asy
 });
 
 // PUT /api/attendance/:id - Update attendance record (admin only)
-router.put('/:id', authenticateJWT, checkPermission('attendance:update'), async (req: Request, res: Response) => {
+router.put('/:id', authenticateJWT, checkPermission('attendance:manage'), async (req: Request, res: Response) => {
   try {
     const idParam = req.params.id;
     const idStr = Array.isArray(idParam) ? idParam[0] : idParam;
     const attendanceId = parseInt(idStr as string);
-    const { status, check_in_time, check_out_time, location_verified, override_non_working_day, override_reason } = req.body;
+    const { status, check_in_time, check_out_time, location_verified, notes, override_non_working_day, override_reason } = req.body;
 
     if (isNaN(attendanceId)) {
       return res.status(400).json({
@@ -752,6 +757,12 @@ router.put('/:id', authenticateJWT, checkPermission('attendance:update'), async 
     if (check_in_time !== undefined) updateData.check_in_time = check_in_time;
     if (check_out_time !== undefined) updateData.check_out_time = check_out_time;
     if (location_verified !== undefined) updateData.location_verified = location_verified;
+    if (notes !== undefined) updateData.notes = notes;
+    if (override_non_working_day && String(override_reason || '').trim()) {
+      const existingNotes = String(existingAttendance.notes || '').trim();
+      const reasonNote = `Attendance override: ${String(override_reason).trim()}`;
+      updateData.notes = [existingNotes, String(notes || '').trim(), reasonNote].filter(Boolean).join('\n');
+    }
 
     const updatedAttendance = await AttendanceModel.update(attendanceId, updateData);
 
@@ -1105,6 +1116,9 @@ router.use('/time-mappings', branchTimeMappingRoutes);
 
 // Mount attendance leaderboard routes
 router.use(attendanceLeaderboardRoutes);
+// Manual entry is shared by the detailed attendance view and the staff cards.
+// The nested router applies attendance:manage and branch validation.
+router.use(attendanceCreateRoutes);
 
 // GET /api/attendance/:id - Get specific attendance record
 // NOTE: Keep this route LAST so it doesn't shadow more specific routes like

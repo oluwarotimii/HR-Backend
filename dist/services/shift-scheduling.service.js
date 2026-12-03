@@ -21,7 +21,7 @@ class ShiftSchedulingService {
     }
     static async getEffectiveScheduleForDate(userId, date) {
         try {
-            const dateStr = date.toISOString().split('T')[0];
+            const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
             const [exceptions] = await database_1.pool.execute(`SELECT se.id, se.new_start_time, se.new_end_time, se.new_break_duration_minutes,
                 se.exception_type, se.reason, se.destination_branch_id,
                 COALESCE(st.behavior, 'schedule_adjustment') AS behavior,

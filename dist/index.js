@@ -50,6 +50,7 @@ const auth_route_1 = __importDefault(require("./api/auth.route"));
 const role_route_1 = __importDefault(require("./api/role.route"));
 const user_route_1 = __importDefault(require("./api/user.route"));
 const staff_route_1 = __importDefault(require("./api/staff.route"));
+const offboarding_route_1 = __importDefault(require("./api/offboarding.route"));
 const form_route_1 = __importDefault(require("./api/form.route"));
 const form_submission_route_1 = __importDefault(require("./api/form-submission.route"));
 const leave_route_1 = __importDefault(require("./api/leave.route"));
@@ -279,6 +280,7 @@ const bootstrap = async () => {
     app.use('/api/roles', role_route_1.default);
     app.use('/api/users', user_route_1.default);
     app.use('/api/staff', staff_route_1.default);
+    app.use('/api/offboarding', offboarding_route_1.default);
     app.use('/api/forms', form_route_1.default);
     app.use('/api/form-submissions', form_submission_route_1.default);
     app.use('/api/leave', leave_route_1.default);

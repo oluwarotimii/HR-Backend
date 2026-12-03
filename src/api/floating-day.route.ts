@@ -33,7 +33,13 @@ router.get('/', authenticateJWT, async (req: Request, res: Response) => {
 
     if (hasReadAll) {
       const status = typeof req.query.status === 'string' ? req.query.status : undefined;
-      const requests = await FloatingDayRequestModel.findAll(status);
+      const canClear = await hasPermission(userId, 'floating_day:clear');
+      const branchScoped = canClear && ![1, 3].includes(Number(req.currentUser?.role_id));
+      const branchId = Number(req.currentUser?.branch_id);
+      if (branchScoped && (!Number.isInteger(branchId) || branchId < 1)) {
+        return res.status(403).json({ success: false, message: 'A branch must be assigned before you can view manager time-off requests.' });
+      }
+      const requests = await FloatingDayRequestModel.findAll(status, branchScoped ? branchId : undefined);
       return res.json({ success: true, data: { requests } });
     }
 
@@ -48,7 +54,11 @@ router.get('/', authenticateJWT, async (req: Request, res: Response) => {
 // GET /api/floating-days/pending-for-me — Requests pending my clearance (manager view)
 router.get('/pending-for-me', authenticateJWT, checkPermission('floating_day:clear'), async (req: Request, res: Response) => {
   try {
-    const requests = await FloatingDayRequestModel.findPendingForManager();
+    const branchId = Number(req.currentUser?.branch_id);
+    if (!Number.isInteger(branchId) || branchId < 1) {
+      return res.status(403).json({ success: false, message: 'A branch must be assigned before you can clear time-off requests.' });
+    }
+    const requests = await FloatingDayRequestModel.findPendingForManager(branchId);
     return res.json({ success: true, data: { requests } });
   } catch (error) {
     console.error('Error fetching pending requests:', error);
@@ -147,17 +157,24 @@ router.post('/', authenticateJWT, async (req: Request, res: Response) => {
       const notificationService = new NotificationService();
 
       const [clearers]: any = await pool.execute(
-        `SELECT DISTINCT s.reporting_manager_id as id, u.full_name
-         FROM staff s
-         JOIN users u ON u.id = s.reporting_manager_id
-         WHERE s.user_id = ? AND s.reporting_manager_id IS NOT NULL
-           AND u.status = 'active' AND u.deleted_at IS NULL
+        `SELECT DISTINCT manager.id, manager.full_name
+         FROM users manager
+         INNER JOIN roles_permissions rp ON manager.role_id = rp.role_id
+         LEFT JOIN user_permissions up ON manager.id = up.user_id AND up.permission = 'floating_day:clear'
+         JOIN staff requester ON requester.user_id = ?
+         WHERE rp.permission = 'floating_day:clear'
+           AND (up.allow_deny = 'allow' OR (up.allow_deny IS NULL AND rp.allow_deny = 'allow'))
+           AND manager.branch_id = requester.branch_id
+           AND manager.status = 'active' AND manager.deleted_at IS NULL
          UNION
-         SELECT DISTINCT u.id, u.full_name
-         FROM users u
-         INNER JOIN roles_permissions rp ON u.role_id = rp.role_id
-         WHERE rp.permission = 'floating_day:clear' AND rp.allow_deny = 'allow' AND u.status = 'active' AND u.deleted_at IS NULL`,
-        [userId]
+         SELECT DISTINCT manager.id, manager.full_name
+         FROM users manager
+         INNER JOIN user_permissions up ON manager.id = up.user_id
+         JOIN staff requester ON requester.user_id = ?
+         WHERE up.permission = 'floating_day:clear' AND up.allow_deny = 'allow'
+           AND manager.branch_id = requester.branch_id
+           AND manager.status = 'active' AND manager.deleted_at IS NULL`,
+        [userId, userId, userId]
       );
 
       for (const clearer of clearers) {
@@ -200,6 +217,10 @@ router.put('/:id/clear', authenticateJWT, checkPermission('floating_day:clear'),
   try {
     const requestId = parseInt(req.params.id as string);
     const clearerId = (req as any).currentUser.id;
+    const branchId = Number(req.currentUser?.branch_id);
+    if (!Number.isInteger(branchId) || branchId < 1) {
+      return res.status(403).json({ success: false, message: 'A branch must be assigned before you can clear time-off requests.' });
+    }
     const request = await FloatingDayRequestModel.findById(requestId);
     if (!request) {
       return res.status(404).json({ success: false, message: 'Request not found' });
@@ -212,7 +233,8 @@ router.put('/:id/clear', authenticateJWT, checkPermission('floating_day:clear'),
       });
     }
 
-    await FloatingDayRequestModel.updateStatus(requestId, 'cleared', { cleared_by: clearerId });
+    const updated = await FloatingDayRequestModel.updateStatus(requestId, 'cleared', { cleared_by: clearerId }, branchId);
+    if (!updated) return res.status(404).json({ success: false, message: 'Pending time-off request not found in your branch.' });
 
     // Notify the employee
     try {
@@ -275,10 +297,12 @@ router.put('/:id/approve', authenticateJWT, checkPermission('floating_day:approv
       return res.status(400).json({ success: false, message: 'Already approved' });
     }
 
-    if (request.status !== 'cleared' && request.status !== 'pending') {
+    if (request.status !== 'cleared') {
       return res.status(400).json({
         success: false,
-        message: `Cannot approve a request with status: ${request.status}`
+        message: request.status === 'pending'
+          ? 'A manager must clear this request before HR can approve it'
+          : `Cannot approve a request with status: ${request.status}`
       });
     }
 

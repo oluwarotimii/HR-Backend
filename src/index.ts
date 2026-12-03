@@ -12,6 +12,7 @@ import authRoutes from './api/auth.route';
 import roleRoutes from './api/role.route';
 import userRoutes from './api/user.route';
 import staffRoutes from './api/staff.route';
+import offboardingRoutes from './api/offboarding.route';
 import formRoutes from './api/form.route';
 import formSubmissionRoutes from './api/form-submission.route';
 import leaveRoutes from './api/leave.route';
@@ -298,6 +299,7 @@ app.use('/api/auth', authLimiter, authRoutes); // Apply stricter rate limiting t
 app.use('/api/roles', roleRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/staff', staffRoutes);
+app.use('/api/offboarding', offboardingRoutes);
 app.use('/api/forms', formRoutes);
 app.use('/api/form-submissions', formSubmissionRoutes);
 app.use('/api/leave', leaveRoutes);

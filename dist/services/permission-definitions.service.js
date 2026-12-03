@@ -6,6 +6,8 @@ exports.PERMISSION_DEFINITIONS = [
     { key: 'staff:read', category: 'Staff Management', description: 'View staff information' },
     { key: 'staff:update', category: 'Staff Management', description: 'Update staff information' },
     { key: 'staff:delete', category: 'Staff Management', description: 'Delete staff members' },
+    { key: 'offboarding:manage', category: 'Staff Management', description: 'Review resignations and complete offboarding' },
+    { key: 'offboarding:questions:manage', category: 'Staff Management', description: 'Manage offboarding questionnaire questions' },
     { key: 'users:create', category: 'User Management', description: 'Create new user accounts' },
     { key: 'users:read', category: 'User Management', description: 'View user information' },
     { key: 'users:update', category: 'User Management', description: 'Update user information' },

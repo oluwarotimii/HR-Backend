@@ -72,7 +72,26 @@ router.use(authenticateJWT);
 router.get('/openings/:openingId/stages', checkPermission('job_application:read'), getPipelineStages);
 router.post('/openings/:openingId/stages', checkPermission('job_opening:update'), createPipelineStage);
 router.get('/openings/:openingId/applications', checkPermission('job_application:read'), listOpeningApplications);
-router.post('/openings/:openingId/applications', checkPermission('job_application:create'), createSourcedApplication);
+router.post('/openings/:openingId/applications', checkPermission('job_application:create'), (req, res, next) => {
+  resumeUpload.single('resume')(req, res, error => {
+    if (error) return res.status(400).json({ success: false, message: error.message || 'Invalid resume upload' });
+    const file = (req as any).file as Express.Multer.File | undefined;
+    if (file) {
+      const header = Buffer.alloc(8);
+      const fd = fs.openSync(file.path, 'r');
+      try { fs.readSync(fd, header, 0, 8, 0); } finally { fs.closeSync(fd); }
+      const ext = path.extname(file.originalname).toLowerCase();
+      const valid = ext === '.pdf' ? header.toString('utf8', 0, 5) === '%PDF-'
+        : ext === '.doc' ? header[0] === 0xD0 && header[1] === 0xCF && header[2] === 0x11 && header[3] === 0xE0
+        : header[0] === 0x50 && header[1] === 0x4B;
+      if (!valid) {
+        fs.unlink(file.path, () => undefined);
+        return res.status(400).json({ success: false, message: 'The uploaded file does not match its PDF, DOC, or DOCX file type' });
+      }
+    }
+    return next();
+  });
+}, createSourcedApplication);
 router.get('/applications/:applicationId', checkPermission('job_application:read'), getApplicationDetails);
 router.patch('/applications/:applicationId/stage', checkPermission('job_application:update'), changeApplicationStage);
 router.post('/applications/:applicationId/notes', checkPermission('job_application:comment'), addInterviewNote);

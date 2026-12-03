@@ -1,5 +1,4 @@
 import { pool } from '../config/database';
-import { ResultSetHeader } from 'mysql2';
 
 /**
  * Service for handling dynamic shift scheduling and attendance logic
@@ -42,7 +41,10 @@ export class ShiftSchedulingService {
     destination_branch_id?: number | null;
   } | null> {
     try {
-      const dateStr = date.toISOString().split('T')[0];
+      // Attendance dates are calendar days. Avoid UTC serialization here: a
+      // local noon date can serialize to the following/previous UTC day on
+      // servers outside UTC and silently select the wrong branch workday.
+      const dateStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
       
       // Load exceptions, but do not let a time adjustment create a workday.
       // The branch calendar remains authoritative unless the exception is an

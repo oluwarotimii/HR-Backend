@@ -18,7 +18,7 @@ router.get('/by-staff', auth_middleware_1.authenticateJWT, (0, auth_middleware_1
         if (pageNum < 1 || limitNum < 1 || limitNum > 100) {
             return res.status(400).json({ success: false, message: 'Invalid pagination parameters' });
         }
-        const conditions = ["s.status NOT IN ('inactive', 'terminated')", 's.deleted_at IS NULL'];
+        const conditions = ["LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended')", 's.deleted_at IS NULL', "LOWER(u.status) = 'active'"];
         const filterParams = [];
         if (userId) {
             conditions.push('la.user_id = ?');
@@ -54,6 +54,7 @@ router.get('/by-staff', auth_middleware_1.authenticateJWT, (0, auth_middleware_1
        FROM leave_allocations la
        LEFT JOIN users u ON la.user_id = u.id
        LEFT JOIN leave_types lt ON la.leave_type_id = lt.id
+       LEFT JOIN staff s ON s.user_id = la.user_id
        ${whereClause}`, filterParams);
         const staffIds = staffRows.map((row) => Number(row.user_id));
         const staffById = new Map(staffRows.map((row) => [Number(row.user_id), {

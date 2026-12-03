@@ -15,6 +15,7 @@ const attendance_settings_route_1 = __importDefault(require("./attendance-settin
 const attendance_check_route_1 = __importDefault(require("./attendance-check.route"));
 const branch_time_mapping_route_1 = __importDefault(require("./branch-time-mapping.route"));
 const attendance_leaderboard_route_1 = __importDefault(require("./attendance-leaderboard.route"));
+const attendance_create_route_1 = __importDefault(require("./attendance-create.route"));
 const database_1 = require("../config/database");
 const router = (0, express_1.Router)();
 router.get('/history/user/:userId', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.checkPermission)('attendance:read'), async (req, res) => {
@@ -535,6 +536,14 @@ router.delete('/:id', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.c
                 message: 'Attendance record not found'
             });
         }
+        const isCentralAttendanceAdmin = [1, 3].includes(Number(req.currentUser?.role_id));
+        if (!isCentralAttendanceAdmin) {
+            const [staffRows] = await database_1.pool.execute('SELECT branch_id FROM staff WHERE user_id = ? AND deleted_at IS NULL LIMIT 1', [existingAttendance.user_id]);
+            const managerBranchId = Number(req.currentUser?.branch_id);
+            if (!staffRows.length || !managerBranchId || Number(staffRows[0].branch_id) !== managerBranchId) {
+                return res.status(403).json({ success: false, message: 'You can only edit attendance records for staff in your assigned branch.' });
+            }
+        }
         await attendance_model_1.default.delete(attendanceId);
         const currentUserId = req.currentUser?.id;
         if (currentUserId) {
@@ -561,12 +570,12 @@ router.delete('/:id', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.c
         });
     }
 });
-router.put('/:id', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.checkPermission)('attendance:update'), async (req, res) => {
+router.put('/:id', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.checkPermission)('attendance:manage'), async (req, res) => {
     try {
         const idParam = req.params.id;
         const idStr = Array.isArray(idParam) ? idParam[0] : idParam;
         const attendanceId = parseInt(idStr);
-        const { status, check_in_time, check_out_time, location_verified, override_non_working_day, override_reason } = req.body;
+        const { status, check_in_time, check_out_time, location_verified, notes, override_non_working_day, override_reason } = req.body;
         if (isNaN(attendanceId)) {
             return res.status(400).json({
                 success: false,
@@ -619,6 +628,13 @@ router.put('/:id', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.chec
             updateData.check_out_time = check_out_time;
         if (location_verified !== undefined)
             updateData.location_verified = location_verified;
+        if (notes !== undefined)
+            updateData.notes = notes;
+        if (override_non_working_day && String(override_reason || '').trim()) {
+            const existingNotes = String(existingAttendance.notes || '').trim();
+            const reasonNote = `Attendance override: ${String(override_reason).trim()}`;
+            updateData.notes = [existingNotes, String(notes || '').trim(), reasonNote].filter(Boolean).join('\n');
+        }
         const updatedAttendance = await attendance_model_1.default.update(attendanceId, updateData);
         const currentUserId = req.currentUser?.id;
         const isOverride = status !== undefined && workingStatuses.includes(status) && !!override_non_working_day;
@@ -908,6 +924,7 @@ router.use('/settings', attendance_settings_route_1.default);
 router.use(attendance_check_route_1.default);
 router.use('/time-mappings', branch_time_mapping_route_1.default);
 router.use(attendance_leaderboard_route_1.default);
+router.use(attendance_create_route_1.default);
 router.get('/:id', auth_middleware_1.authenticateJWT, (0, auth_middleware_1.checkPermission)('attendance:read'), async (req, res) => {
     try {
         const idParam = req.params.id;

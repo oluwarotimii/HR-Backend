@@ -1518,7 +1518,7 @@ CREATE TABLE IF NOT EXISTS report_cache (
   report_template_id INT NOT NULL,
   cache_key VARCHAR(500) NOT NULL, -- Unique identifier for cached report (includes parameters)
   cached_result JSON NOT NULL, -- Cached report data
-  expires_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, -- When the cache expires
+  expires_at TIMESTAMP NOT NULL, -- When the cache expires
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 
   FOREIGN KEY (report_template_id) REFERENCES report_templates(id),
@@ -1581,7 +1581,7 @@ CREATE TABLE IF NOT EXISTS report_exports (
   export_status ENUM('pending', 'processing', 'completed', 'failed') DEFAULT 'pending',
   export_error TEXT, -- Error message if export failed
   exported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  expires_at TIMESTAMP NULL DEFAULT NULL, -- When the export file will be cleaned up
+  expires_at TIMESTAMP, -- When the export file will be cleaned up
 
   FOREIGN KEY (report_template_id) REFERENCES report_templates(id),
   FOREIGN KEY (exported_by) REFERENCES users(id),
@@ -2209,7 +2209,7 @@ CREATE TABLE staff_invitations (
   branch_id INT,
   department_id INT,
   status ENUM('pending', 'accepted', 'declined', 'expired') DEFAULT 'pending',
-  expires_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  expires_at DATETIME NOT NULL,
   accepted_at DATETIME NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -3648,6 +3648,7 @@ MODIFY COLUMN status ENUM('present', 'absent', 'late', 'half_day', 'leave', 'hol
 ALTER TABLE staff
 ADD COLUMN IF NOT EXISTS religion VARCHAR(100) NULL AFTER blood_group;
 
+
 -- ============================================================================
 -- Migration: 113_add_unique_constraint_to_attendance.sql
 -- ============================================================================
@@ -3655,7 +3656,7 @@ ADD COLUMN IF NOT EXISTS religion VARCHAR(100) NULL AFTER blood_group;
 -- Migration: Add unique constraint to attendance
 -- Description: Prevents multiple attendance records for the same user on the same date
 
--- Before applying the unique constraint, ensure there are no existing duplicates.
+-- Before applying the unique constraint, we must ensure there are no existing duplicates.
 -- (The repair script handles this, but this migration will fail if duplicates still exist)
 
 ALTER TABLE attendance ADD CONSTRAINT UNIQUE_USER_DATE UNIQUE (user_id, date);
@@ -3665,7 +3666,9 @@ ALTER TABLE attendance ADD CONSTRAINT UNIQUE_USER_DATE UNIQUE (user_id, date);
 -- Migration: 114_add_performance_indexes.sql
 -- ============================================================================
 
--- Migration: Add missing indexes for query performance
+-- ============================================================
+-- Migration 114: Add missing indexes for query performance
+-- ============================================================
 
 -- users: index on status and created_at (frequently filtered/sorted)
 CREATE INDEX idx_users_status ON users(status);
@@ -3781,10 +3784,12 @@ CREATE TABLE IF NOT EXISTS time_off_programs (
   INDEX idx_program_name (program_name)
 );
 
+-- Add program_id column to time_off_banks
 ALTER TABLE time_off_banks
-  ADD COLUMN IF NOT EXISTS program_id INT NULL AFTER id,
-  ADD INDEX IF NOT EXISTS idx_program_id (program_id);
+  ADD COLUMN program_id INT NULL AFTER id,
+  ADD INDEX idx_program_id (program_id);
 
+-- Migrate existing time_off_banks data into programs
 INSERT INTO time_off_programs (program_name, description, total_entitled_days, valid_from, valid_to, created_by)
 SELECT DISTINCT
   tob.program_name,
@@ -3793,9 +3798,9 @@ SELECT DISTINCT
   tob.valid_from,
   tob.valid_to,
   tob.created_by
-FROM time_off_banks tob
-WHERE NOT EXISTS (SELECT 1 FROM time_off_programs WHERE program_name = tob.program_name);
+FROM time_off_banks tob;
 
+-- Set program_id on existing time_off_banks rows
 UPDATE time_off_banks tob
 JOIN time_off_programs top
   ON tob.program_name = top.program_name
@@ -3803,13 +3808,226 @@ JOIN time_off_programs top
   AND tob.valid_from = top.valid_from
   AND tob.valid_to = top.valid_to
   AND tob.created_by = top.created_by
-SET tob.program_id = top.id
-WHERE tob.program_id IS NULL;
+SET tob.program_id = top.id;
 
+-- Add foreign key constraint (must be done after data migration)
 ALTER TABLE time_off_banks
-  ADD FOREIGN KEY IF NOT EXISTS (program_id) REFERENCES time_off_programs(id) ON DELETE CASCADE;
+  ADD FOREIGN KEY (program_id) REFERENCES time_off_programs(id) ON DELETE CASCADE;
 
+
+-- ============================================================================
+-- Migration: 118_create_staff_branch_time_mappings.sql
+-- ============================================================================
+
+-- Create staff_branch_time_mappings table
+-- Allows mapping staff/departments to specific branch resumption times
+
+CREATE TABLE IF NOT EXISTS staff_branch_time_mappings (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    staff_id INT NULL,
+    department_id INT NULL,
+    branch_id INT NOT NULL,
+    created_by INT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_staff_branch_time_mapping_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE CASCADE,
+    CONSTRAINT fk_staff_branch_time_mapping_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT chk_staff_branch_time_mapping_target CHECK (
+        (staff_id IS NOT NULL AND department_id IS NULL) OR
+        (staff_id IS NULL AND department_id IS NOT NULL)
+    )
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_staff_branch_time_mapping_staff ON staff_branch_time_mappings(staff_id);
+CREATE INDEX idx_staff_branch_time_mapping_department ON staff_branch_time_mappings(department_id);
+CREATE INDEX idx_staff_branch_time_mapping_branch ON staff_branch_time_mappings(branch_id);
+
+
+-- ============================================================================
+-- Migration: 119_add_performance_indexes.sql
+-- ============================================================================
+
+-- Migration: Add performance indexes identified by Phase 7 audit
+
+-- 1. leave_history: critical for date-range overlap queries during check-in
+CREATE INDEX IF NOT EXISTS idx_leave_history_user_date_status
+ON leave_history (user_id, start_date, end_date, status);
+
+-- 2. leave_requests: same date-range overlap pattern
+CREATE INDEX IF NOT EXISTS idx_leave_requests_user_date_status
+ON leave_requests (user_id, start_date, end_date, status);
+
+-- 3. audit_logs: zero indexes besides PK — full table scans on every query
+CREATE INDEX IF NOT EXISTS idx_audit_logs_entity
+ON audit_logs (entity_type, entity_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_user
+ON audit_logs (user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action
+ON audit_logs (action, created_at);
+
+-- 4. shift_exceptions: filtered by user + date + status
+CREATE INDEX IF NOT EXISTS idx_shift_exceptions_user_date_status
+ON shift_exceptions (user_id, exception_date, status);
+
+-- 5. staff_branch_time_mappings: lookup by staff_id or department_id
+CREATE INDEX IF NOT EXISTS idx_sbtm_staff
+ON staff_branch_time_mappings (staff_id);
+CREATE INDEX IF NOT EXISTS idx_sbtm_department
+ON staff_branch_time_mappings (department_id);
+
+-- 6. attendance: for lock/auto-mark queries filtering by date + lock status
+CREATE INDEX IF NOT EXISTS idx_attendance_date_locked
+ON attendance (date, is_locked);
+
+
+-- ============================================================================
+-- Migration: 120_fix_staff_invitations_columns.sql
+-- ============================================================================
+
+-- Migration: Add missing tracking columns to staff_invitations
+ALTER TABLE staff_invitations
+  ADD COLUMN IF NOT EXISTS profile_completed TINYINT(1) DEFAULT 0 AFTER accepted_at,
+  ADD COLUMN IF NOT EXISTS first_login_at TIMESTAMP NULL DEFAULT NULL AFTER profile_completed,
+  ADD COLUMN IF NOT EXISTS first_login_ip VARCHAR(45) NULL DEFAULT NULL AFTER first_login_at;
+
+
+-- ============================================================================
+-- Migration: 121_add_attendance_export_permission.sql
+-- ============================================================================
+
+-- Migration: Grant the new attendance:export permission to existing HR and Manager roles
+-- Description: attendance:export gates the new attendance report download endpoint
+-- (CSV/PDF/Excel). Adding the permission string to seed-database.ts's rolePermissions
+-- map only affects future fresh seeds — it does nothing for roles that already exist
+-- in a deployed database, since seedRoles() skips roles that already exist. This
+-- migration is what actually unlocks it here. Admin already has the '*' wildcard.
+
+INSERT IGNORE INTO roles_permissions (role_id, permission, allow_deny)
+SELECT id, 'attendance:export', 'allow' FROM roles WHERE name IN ('HR', 'Manager');
+
+
+-- ============================================================================
+-- Migration: 122_add_push_notification_templates.sql
+-- ============================================================================
+
+-- Migration: Add notification_templates rows for real push features
+-- Description: clock_in_reminder (daily "shift starts soon" nudge) and
+-- special_note (ad-hoc HR/Admin broadcast) both need a template row —
+-- queueNotification() looks templates up by name and throws if missing.
+-- Both default to the 'push' channel since they're meant to be an
+-- immediate phone nudge, not an email.
+
+INSERT IGNORE INTO notification_templates (name, title_template, body_template, subject_template, channel, variables, enabled) VALUES
+('clock_in_reminder', 'Time to clock in', 'Your shift at {branch_name} starts in 10 minutes ({start_time}). Don''t forget to check in!', NULL, 'push', '["branch_name", "start_time"]', TRUE);
+
+INSERT IGNORE INTO notification_templates (name, title_template, body_template, subject_template, channel, variables, enabled) VALUES
+('special_note', '{title}', '{message}', NULL, 'push', '["title", "message"]', TRUE);
+
+
+-- ============================================================================
+-- Migration: 123_add_notifications_broadcast_permission.sql
+-- ============================================================================
+
+-- Migration: Grant the new notifications:broadcast permission to HR and Manager
+-- Description: notifications:broadcast gates POST /api/notifications/broadcast
+-- (the "special note" ad-hoc announcement feature). Admin already has '*'.
+
+INSERT IGNORE INTO roles_permissions (role_id, permission, allow_deny)
+SELECT id, 'notifications:broadcast', 'allow' FROM roles WHERE name IN ('HR', 'Manager');
+
+
+-- ============================================================================
+-- Migration: 124_grant_shift_exception_permissions.sql
+-- ============================================================================
+
+-- Migration: Grant shift-exception:* permissions to HR and Manager
+-- Description: These permissions gate the shift exception management
+-- screens (Admin and mobile) but were never granted to any role via
+-- migration or in the seed script's rolePermissions map — only Admin
+-- (via the '*' wildcard) could actually use the feature in production.
+
+INSERT IGNORE INTO roles_permissions (role_id, permission, allow_deny)
+SELECT id, p.permission, 'allow'
+FROM roles
+CROSS JOIN (
+  SELECT 'shift-exception:read' AS permission UNION ALL
+  SELECT 'shift-exception:create' UNION ALL
+  SELECT 'shift-exception:update' UNION ALL
+  SELECT 'shift-exception:delete'
+) p
+WHERE roles.name IN ('HR', 'Manager');
+
+
+-- ============================================================================
+-- Migration: 125_grant_shift_admin_role_permissions.sql
+-- ============================================================================
+
+-- Migration: Grant shift-exception, leave, and floating-day (time off)
+-- management permissions to the custom "Shift Admin" role.
+-- Description: Shift Admin is a custom role (not one of the seeded
+-- Admin/Manager/HR/Employee roles), so it needs an explicit grant rather
+-- than a rolePermissions map entry. Matches by LIKE on name so it isn't
+-- broken by exact casing/spacing — narrow it to an exact role name if you
+-- have more than one role with "shift" and "admin" in its name.
+
+INSERT IGNORE INTO roles_permissions (role_id, permission, allow_deny)
+SELECT roles.id, p.permission, 'allow'
+FROM roles
+CROSS JOIN (
+  SELECT 'shift-exception:read' AS permission UNION ALL
+  SELECT 'shift-exception:create' UNION ALL
+  SELECT 'shift-exception:update' UNION ALL
+  SELECT 'shift-exception:delete' UNION ALL
+  SELECT 'leave:read' UNION ALL
+  SELECT 'leave:update' UNION ALL
+  SELECT 'leave:approve' UNION ALL
+  SELECT 'floating_day:read' UNION ALL
+  SELECT 'floating_day:clear' UNION ALL
+  SELECT 'floating_day:approve' UNION ALL
+  SELECT 'floating_day:reject'
+) p
+WHERE roles.name LIKE '%shift%admin%';
+
+
+-- ============================================================================
+-- Migration: 126_add_soft_delete_to_staff_and_users.sql
+-- ============================================================================
+
+-- Migration: Add soft-delete support to staff and users
+-- Description: deleted_at/deleted_by are orthogonal to the existing `status`
+-- enum (active/inactive/terminated/on_leave) — a deleted row keeps whatever
+-- status it had, deleted_at IS NOT NULL is the authoritative "hidden from
+-- the UI everywhere except User Management" signal. Also drops the UNIQUE
+-- constraint on users.email / staff_invitations.email so a deleted account's
+-- email can be reused by a new hire; uniqueness among live (non-deleted)
+-- accounts is enforced in application code instead. staff.employee_id stays
+-- UNIQUE — it's auto-generated and monotonic, never needs to be freed.
+
+ALTER TABLE staff
+  ADD COLUMN deleted_at TIMESTAMP NULL DEFAULT NULL,
+  ADD COLUMN deleted_by INT NULL,
+  ADD CONSTRAINT fk_staff_deleted_by FOREIGN KEY (deleted_by) REFERENCES users(id);
+
+ALTER TABLE users
+  ADD COLUMN deleted_at TIMESTAMP NULL DEFAULT NULL,
+  ADD COLUMN deleted_by INT NULL,
+  ADD CONSTRAINT fk_users_deleted_by FOREIGN KEY (deleted_by) REFERENCES users(id);
+
+-- Both tables already carry a separate non-unique `idx_email` index
+-- (migrations/003, migrations/081), so dropping the UNIQUE index here is
+-- enough to allow duplicate emails across rows without losing lookup speed.
+ALTER TABLE users
+  DROP INDEX email;
+
+ALTER TABLE staff_invitations
+  DROP INDEX email;
+
+
+-- ============================================================================
 -- Migration: 127_attendance_exception_behaviors.sql
+-- ============================================================================
+
+-- Make exception behavior explicit and preserve branch-calendar duty rules.
 ALTER TABLE shift_exceptions
   MODIFY COLUMN exception_type VARCHAR(50) NOT NULL,
   ADD COLUMN IF NOT EXISTS destination_branch_id INT NULL;
@@ -3836,17 +4054,24 @@ ALTER TABLE attendance
   ADD COLUMN IF NOT EXISTS shift_exception_id INT NULL,
   ADD COLUMN IF NOT EXISTS worked_branch_id INT NULL;
 
+
+-- ============================================================================
 -- Migration: 128_leave_manager_clearance.sql
+-- ============================================================================
+
+-- Add the manager clearance stage before HR leave approval.
 ALTER TABLE leave_requests
   MODIFY COLUMN status ENUM('submitted', 'cleared', 'approved', 'rejected', 'cancelled') DEFAULT 'submitted',
   ADD COLUMN IF NOT EXISTS cleared_by INT NULL,
   ADD COLUMN IF NOT EXISTS cleared_at DATETIME NULL;
 
+-- Migration 127 may already exist on an installation with the older site-work GPS policy.
 UPDATE shift_exception_types
 SET description = 'Work at an approved site; capture clock-in GPS coordinates for later map review without enforcing the normal branch geofence.',
     requires_gps = 1
 WHERE code = 'site_work';
 
+-- Configure the custom Shift Manager role for the first step only.
 INSERT IGNORE INTO roles_permissions (role_id, permission, allow_deny)
 SELECT id, 'leave:clear', 'allow'
 FROM roles
@@ -3857,8 +4082,14 @@ JOIN roles r ON r.id = rp.role_id
 WHERE LOWER(TRIM(r.name)) IN ('shift manager', 'shift managers')
   AND rp.permission = 'leave:approve';
 
+
+-- ============================================================================
 -- Migration: 129_create_internal_job_openings.sql
+-- ============================================================================
+
 -- Separate the internal role being filled from its optional public job ad.
+-- Existing job postings are preserved and backfilled as one opening each.
+
 CREATE TABLE IF NOT EXISTS job_openings (
   id INT PRIMARY KEY AUTO_INCREMENT,
   title VARCHAR(255) NOT NULL,
@@ -3887,24 +4118,35 @@ CREATE TABLE IF NOT EXISTS job_openings (
   INDEX idx_job_openings_created_at (created_at)
 );
 
-ALTER TABLE job_postings ADD COLUMN job_opening_id INT NULL AFTER id;
+ALTER TABLE job_postings
+  ADD COLUMN job_opening_id INT NULL AFTER id;
 
 INSERT INTO job_openings (
   id, title, description, department_id, location, salary_range_min,
   salary_range_max, employment_type, experience_level, target_start_date,
   status, created_by, created_at, updated_at
 )
-SELECT jp.id, jp.title, jp.description, jp.department_id, jp.location,
-       jp.salary_range_min, jp.salary_range_max, jp.employment_type,
-       jp.experience_level, jp.start_date,
-       CASE
-         WHEN jp.is_active = FALSE THEN 'archived'
-         WHEN jp.status = 'draft' THEN 'draft'
-         WHEN jp.status = 'filled' THEN 'filled'
-         WHEN jp.status = 'closed' THEN 'on_hold'
-         ELSE 'open'
-       END,
-       jp.posted_by, jp.created_at, jp.updated_at
+SELECT
+  jp.id,
+  jp.title,
+  jp.description,
+  jp.department_id,
+  jp.location,
+  jp.salary_range_min,
+  jp.salary_range_max,
+  jp.employment_type,
+  jp.experience_level,
+  jp.start_date,
+  CASE
+    WHEN jp.is_active = FALSE THEN 'archived'
+    WHEN jp.status = 'draft' THEN 'draft'
+    WHEN jp.status = 'filled' THEN 'filled'
+    WHEN jp.status = 'closed' THEN 'on_hold'
+    ELSE 'open'
+  END,
+  jp.posted_by,
+  jp.created_at,
+  jp.updated_at
 FROM job_postings jp;
 
 UPDATE job_postings SET job_opening_id = id;
@@ -3915,7 +4157,9 @@ ALTER TABLE job_postings
   ADD CONSTRAINT fk_job_postings_opening FOREIGN KEY (job_opening_id) REFERENCES job_openings(id);
 
 
+-- ============================================================================
 -- Migration: 130_recruitment_pipeline.sql
+-- ============================================================================
 
 -- Structured recruitment pipeline, private interview notes and communication audit.
 ALTER TABLE job_postings
@@ -4053,3 +4297,67 @@ WHERE NOT EXISTS (
 
 ALTER TABLE job_applications
   ADD CONSTRAINT fk_job_applications_current_stage FOREIGN KEY (current_stage_id) REFERENCES recruitment_stages(id) ON DELETE SET NULL;
+
+
+-- ============================================================================
+-- Migration: 131_create_offboarding_workflow.sql
+-- ============================================================================
+
+-- Resignation submissions and configurable offboarding questionnaire.
+-- Permission keys are registered in the application but are not assigned to roles here.
+
+CREATE TABLE IF NOT EXISTS resignation_requests (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  staff_id INT NOT NULL,
+  user_id INT NOT NULL,
+  letter_text LONGTEXT NOT NULL,
+  letter_file_path VARCHAR(500) NULL,
+  letter_file_name VARCHAR(255) NULL,
+  proposed_last_working_date DATE NOT NULL,
+  reason_for_leaving TEXT NULL,
+  status ENUM('submitted','under_review','approved','rejected','withdrawn','offboarding','completed') NOT NULL DEFAULT 'submitted',
+  employee_submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  reviewed_by INT NULL,
+  reviewed_at DATETIME NULL,
+  hr_notes TEXT NULL,
+  offboarding_submitted_at DATETIME NULL,
+  completed_by INT NULL,
+  completed_at DATETIME NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_resignation_staff FOREIGN KEY (staff_id) REFERENCES staff(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_resignation_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_resignation_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT fk_resignation_completer FOREIGN KEY (completed_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_resignation_user_status (user_id, status),
+  INDEX idx_resignation_status_date (status, employee_submitted_at),
+  INDEX idx_resignation_last_workday (proposed_last_working_date)
+);
+
+CREATE TABLE IF NOT EXISTS offboarding_questions (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  question_text VARCHAR(1000) NOT NULL,
+  response_type ENUM('short_text','long_text','yes_no','date') NOT NULL DEFAULT 'long_text',
+  is_required TINYINT(1) NOT NULL DEFAULT 1,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  sort_order INT NOT NULL DEFAULT 0,
+  created_by INT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_offboarding_question_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+  INDEX idx_offboarding_question_active (is_active, sort_order)
+);
+
+CREATE TABLE IF NOT EXISTS offboarding_answers (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  resignation_request_id INT NOT NULL,
+  question_id INT NOT NULL,
+  answer_text TEXT NULL,
+  answered_by INT NOT NULL,
+  answered_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_offboarding_answer_request FOREIGN KEY (resignation_request_id) REFERENCES resignation_requests(id) ON DELETE CASCADE,
+  CONSTRAINT fk_offboarding_answer_question FOREIGN KEY (question_id) REFERENCES offboarding_questions(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_offboarding_answer_user FOREIGN KEY (answered_by) REFERENCES users(id) ON DELETE RESTRICT,
+  UNIQUE KEY uq_offboarding_answer (resignation_request_id, question_id),
+  INDEX idx_offboarding_answer_request (resignation_request_id)
+);

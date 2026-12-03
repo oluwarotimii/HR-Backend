@@ -17,30 +17,38 @@ class FloatingDayRequestModel {
        ORDER BY fdr.created_at DESC`, [userId]);
         return rows;
     }
-    static async findAll(status) {
+    static async findAll(status, branchId) {
         let query = `SELECT fdr.*, tob.program_name, u.full_name as user_name,
                         clr.full_name as cleared_by_name, apr.full_name as approved_by_name
                  FROM ${this.tableName} fdr
                  JOIN users u ON fdr.user_id = u.id
                  LEFT JOIN time_off_banks tob ON fdr.time_off_bank_id = tob.id
                  LEFT JOIN users clr ON fdr.cleared_by = clr.id
-                 LEFT JOIN users apr ON fdr.approved_by = apr.id`;
+                 LEFT JOIN users apr ON fdr.approved_by = apr.id${branchId === undefined ? '' : '\n                 JOIN staff s ON s.user_id = fdr.user_id'}`;
         const params = [];
         if (status) {
             query += ' WHERE fdr.status = ?';
             params.push(status);
         }
+        if (branchId !== undefined) {
+            query += status ? ' AND' : ' WHERE';
+            query += " s.branch_id = ? AND LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended') AND s.deleted_at IS NULL";
+            params.push(branchId);
+        }
         query += ' ORDER BY fdr.created_at DESC';
         const [rows] = await database_1.pool.execute(query, params);
         return rows;
     }
-    static async findPendingForManager() {
+    static async findPendingForManager(branchId) {
         const [rows] = await database_1.pool.execute(`SELECT fdr.*, tob.program_name, u.full_name as user_name
        FROM ${this.tableName} fdr
        JOIN users u ON fdr.user_id = u.id
+       JOIN staff s ON s.user_id = fdr.user_id
        LEFT JOIN time_off_banks tob ON fdr.time_off_bank_id = tob.id
-       WHERE fdr.status = 'pending'
-       ORDER BY fdr.created_at DESC`);
+       WHERE fdr.status = 'pending' AND s.branch_id = ?
+         AND LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended')
+         AND s.deleted_at IS NULL
+       ORDER BY fdr.created_at DESC`, [branchId]);
         return rows;
     }
     static async create(data) {
@@ -51,7 +59,7 @@ class FloatingDayRequestModel {
             throw new Error('Failed to create floating day request');
         return created;
     }
-    static async updateStatus(id, status, extra = {}) {
+    static async updateStatus(id, status, extra = {}, branchId) {
         const setClauses = ['status = ?'];
         const values = [status];
         if (extra.cleared_by !== undefined) {
@@ -74,7 +82,14 @@ class FloatingDayRequestModel {
             values.push(extra.rejection_reason);
         }
         values.push(id);
-        const result = await database_1.pool.execute(`UPDATE ${this.tableName} SET ${setClauses.join(', ')} WHERE id = ?`, values);
+        const branchScope = branchId === undefined ? '' : ` AND EXISTS (
+      SELECT 1 FROM staff s WHERE s.user_id = ${this.tableName}.user_id
+        AND s.branch_id = ? AND LOWER(s.status) NOT IN ('inactive', 'terminated', 'resigned', 'suspended')
+        AND s.deleted_at IS NULL
+    )`;
+        if (branchId !== undefined)
+            values.push(branchId);
+        const result = await database_1.pool.execute(`UPDATE ${this.tableName} SET ${setClauses.join(', ')} WHERE id = ?${branchScope}`, values);
         return result.affectedRows > 0;
     }
 }

@@ -7,6 +7,7 @@ const database_1 = require("../config/database");
 const attendance_model_1 = __importDefault(require("../models/attendance.model"));
 const leave_history_model_1 = __importDefault(require("../models/leave-history.model"));
 const shift_scheduling_service_1 = require("../services/shift-scheduling.service");
+const branch_timezone_util_1 = require("../utils/branch-timezone.util");
 class AttendanceProcessorWorker {
     static isRunning = false;
     static lastCheckTime = null;
@@ -198,24 +199,30 @@ class AttendanceProcessorWorker {
         try {
             this.isRunning = true;
             const now = new Date();
-            const currentTime = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-            const year = now.getFullYear();
-            const month = String(now.getMonth() + 1).padStart(2, '0');
-            const day = String(now.getDate()).padStart(2, '0');
-            const todayStr = `${year}-${month}-${day}`;
-            console.log(`[Auto-Mark] Checking for branches with auto-mark time: ${currentTime}`);
             const [branches] = await database_1.pool.execute(`
         SELECT id, name, code, auto_mark_absent_time, auto_mark_absent_timezone
         FROM branches
         WHERE auto_mark_absent_enabled = TRUE
-          AND auto_mark_absent_time = ?
-      `, [currentTime]);
-            if (branches.length === 0) {
+      `);
+            const dueBranches = branches.flatMap((branch) => {
+                const timezone = branch.auto_mark_absent_timezone || 'Africa/Lagos';
+                try {
+                    const localClock = (0, branch_timezone_util_1.getBranchLocalClock)(now, timezone);
+                    const scheduledTime = String(branch.auto_mark_absent_time || '').slice(0, 5);
+                    return localClock.time === scheduledTime ? [{ branch, ...localClock }] : [];
+                }
+                catch (error) {
+                    console.error(`[Auto-Mark] Invalid timezone for branch ${branch.name}: ${timezone}`, error);
+                    return [];
+                }
+            });
+            if (dueBranches.length === 0) {
                 this.isRunning = false;
                 return;
             }
-            console.log(`[Auto-Mark] Found ${branches.length} branch(es) scheduled for auto-mark at ${currentTime}`);
-            for (const branch of branches) {
+            console.log(`[Auto-Mark] Found ${dueBranches.length} branch(es) scheduled for auto-mark`);
+            for (const due of dueBranches) {
+                const { branch, date: todayStr } = due;
                 const branchKey = `${branch.id}-${todayStr}`;
                 if (this.processedBranchDates.has(branchKey)) {
                     console.log(`[Auto-Mark] Branch ${branch.name} already processed for ${todayStr}, skipping`);
@@ -223,8 +230,8 @@ class AttendanceProcessorWorker {
                 }
                 try {
                     console.log(`[Auto-Mark] Processing branch: ${branch.name} (${branch.code})`);
-                    const today = new Date();
-                    today.setHours(0, 0, 0, 0);
+                    const [year, month, day] = todayStr.split('-').map(Number);
+                    const today = new Date(year, month - 1, day, 12, 0, 0, 0);
                     const result = await this.processAttendanceForDate(today, branch.id);
                     await this.lockAttendanceForDate(branch.id, today, 1, 'Auto-mark absent');
                     this.processedBranchDates.add(branchKey);
@@ -236,11 +243,7 @@ class AttendanceProcessorWorker {
             }
             this.lastCheckTime = now;
             if (this.processedBranchDates.size > 1000) {
-                for (const key of this.processedBranchDates) {
-                    if (!key.endsWith(todayStr)) {
-                        this.processedBranchDates.delete(key);
-                    }
-                }
+                this.processedBranchDates.clear();
             }
         }
         catch (error) {
