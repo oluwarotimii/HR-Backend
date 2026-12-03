@@ -30,6 +30,24 @@ const upload = multer({
 });
 
 const userId = (req: Request) => Number(req.currentUser?.id || 0);
+const parseOptions = (value: any): string[] => {
+  if (Array.isArray(value)) return value.map(item => String(item));
+  if (typeof value !== 'string' || !value.trim()) return [];
+  try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed.map(item => String(item)) : []; }
+  catch { return []; }
+};
+const normalizeQuestions = (rows: any[]) => rows.map(row => ({ ...row, options: parseOptions(row.options_json) }));
+const choiceTypes = ['dropdown', 'single_choice', 'multiple_choice'];
+const isCompleteAnswer = (responseType: string, rawValue: any) => {
+  const value = String(rawValue ?? '').trim();
+  if (!value) return false;
+  if (responseType === 'acknowledgement') return value === 'true';
+  if (responseType === 'multiple_choice') {
+    try { const selected = JSON.parse(value); return Array.isArray(selected) && selected.length > 0 && selected.every(item => typeof item === 'string'); }
+    catch { return false; }
+  }
+  return true;
+};
 const sendError = (res: Response, error: any, fallback: string) => {
   console.error(`[Offboarding] ${fallback}`, error);
   return res.status(error?.status || 500).json({ success: false, message: error?.message || fallback });
@@ -64,13 +82,13 @@ router.get('/mine', authenticateJWT, async (req, res) => {
     let questions: any[] = [];
     if (request?.status === 'offboarding') {
       const [rows] = await pool.execute(
-        `SELECT q.id, q.question_text, q.response_type, q.is_required, q.sort_order,
+        `SELECT q.id, q.question_text, q.response_type, q.options_json, q.is_required, q.sort_order,
                 a.answer_text, a.answered_at
          FROM offboarding_questions q
          LEFT JOIN offboarding_answers a ON a.question_id = q.id AND a.resignation_request_id = ?
          WHERE q.is_active = 1 ORDER BY q.sort_order, q.id`, [request.id]
       ) as [any[], any];
-      questions = rows;
+      questions = normalizeQuestions(rows);
     }
     return res.json({ success: true, data: { request, questions } });
   } catch (error) { return sendError(res, error, 'Could not load your offboarding request'); }
@@ -132,9 +150,38 @@ router.post('/mine/answers', authenticateJWT, async (req, res) => {
         const questionId = Number(questionIdText);
         const value = String(rawAnswer ?? '').trim();
         const [question] = await connection.execute(
-          `SELECT id FROM offboarding_questions WHERE id = ? AND is_active = 1`, [questionId]
+          `SELECT id,response_type,options_json FROM offboarding_questions WHERE id = ? AND is_active = 1`, [questionId]
         ) as [any[], any];
         if (!question.length) continue;
+        const responseType = question[0].response_type;
+        const allowedOptions = parseOptions(question[0].options_json);
+        if (value && choiceTypes.includes(responseType)) {
+          let submittedOptions: string[];
+          if (responseType === 'multiple_choice') {
+            try {
+              const parsed = JSON.parse(value);
+              if (!Array.isArray(parsed) || parsed.some(item => typeof item !== 'string')) throw new Error();
+              submittedOptions = parsed;
+            } catch { throw Object.assign(new Error('Choose one or more listed options.'), { status: 400 }); }
+            if (new Set(submittedOptions).size !== submittedOptions.length) throw Object.assign(new Error('Remove duplicate choices.'), { status: 400 });
+          } else submittedOptions = [value];
+          if ((responseType !== 'multiple_choice' && submittedOptions.length !== 1)
+            || submittedOptions.some(option => !allowedOptions.includes(option))) {
+            throw Object.assign(new Error('Choose only from the listed options.'), { status: 400 });
+          }
+        }
+        if (value && responseType === 'rating' && !/^[1-5]$/.test(value)) {
+          throw Object.assign(new Error('Choose a rating from 1 to 5.'), { status: 400 });
+        }
+        if (value && responseType === 'acknowledgement' && !['true', 'false'].includes(value)) {
+          throw Object.assign(new Error('Provide a valid acknowledgement response.'), { status: 400 });
+        }
+        if (value && responseType === 'number' && !Number.isFinite(Number(value))) {
+          throw Object.assign(new Error('Enter a valid number.'), { status: 400 });
+        }
+        if (value && responseType === 'date' && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00`)))) {
+          throw Object.assign(new Error('Enter a valid date.'), { status: 400 });
+        }
         await connection.execute(
           `INSERT INTO offboarding_answers (resignation_request_id,question_id,answer_text,answered_by)
            VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE answer_text = VALUES(answer_text), answered_by = VALUES(answered_by), answered_at = CURRENT_TIMESTAMP`,
@@ -165,7 +212,7 @@ router.get('/requests', authenticateJWT, checkPermission('offboarding:manage'), 
     if (requests.length) {
       const placeholders = requests.map(() => '?').join(',');
       const [answerRows] = await pool.execute(
-        `SELECT a.resignation_request_id, a.answer_text, a.answered_at, q.question_text
+        `SELECT a.resignation_request_id, a.question_id, a.answer_text, a.answered_at, q.question_text, q.response_type
          FROM offboarding_answers a JOIN offboarding_questions q ON q.id=a.question_id
          WHERE a.resignation_request_id IN (${placeholders}) ORDER BY q.sort_order, q.id`,
         requests.map((request: any) => request.id)
@@ -224,11 +271,13 @@ router.post('/requests/:id/complete', authenticateJWT, checkPermission('offboard
     if (!request || request.status !== 'offboarding') return res.status(404).json({ success: false, message: 'Open offboarding case not found.' });
     const [dateCheck] = await pool.execute(`SELECT proposed_last_working_date <= CURDATE() AS last_day_passed FROM resignation_requests WHERE id = ?`, [id]) as [any[], any];
     if (!dateCheck[0]?.last_day_passed) return res.status(409).json({ success: false, message: 'The proposed last working date has not passed yet.' });
-    const [missing] = await pool.execute(
-      `SELECT q.id FROM offboarding_questions q LEFT JOIN offboarding_answers a ON a.question_id=q.id AND a.resignation_request_id=?
-       WHERE q.is_active=1 AND q.is_required=1 AND (a.id IS NULL OR a.answer_text IS NULL OR TRIM(a.answer_text)='') LIMIT 1`, [id]
+    const [requiredAnswers] = await pool.execute(
+      `SELECT q.id, q.response_type, a.answer_text FROM offboarding_questions q
+       LEFT JOIN offboarding_answers a ON a.question_id=q.id AND a.resignation_request_id=?
+       WHERE q.is_active=1 AND q.is_required=1`, [id]
     ) as [any[], any];
-    if (missing.length) return res.status(409).json({ success: false, message: 'The employee still has required offboarding questions to answer.' });
+    const missing = requiredAnswers.some((answer: any) => !isCompleteAnswer(answer.response_type, answer.answer_text));
+    if (missing) return res.status(409).json({ success: false, message: 'The employee still has required offboarding questions to answer.' });
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();
@@ -260,7 +309,7 @@ router.get('/requests/:id/letter', authenticateJWT, async (req, res) => {
 router.get('/questions', authenticateJWT, async (_req, res) => {
   try {
     const [questions] = await pool.execute(`SELECT * FROM offboarding_questions WHERE is_active=1 ORDER BY sort_order,id`) as [any[], any];
-    return res.json({ success: true, data: { questions } });
+    return res.json({ success: true, data: { questions: normalizeQuestions(questions) } });
   } catch (error) { return sendError(res, error, 'Could not load offboarding questions'); }
 });
 
@@ -268,10 +317,14 @@ router.post('/questions', authenticateJWT, checkPermission('offboarding:question
   try {
     const question = String(req.body.question_text || '').trim();
     const type = String(req.body.response_type || 'long_text');
-    if (!question || question.length > 1000 || !['short_text','long_text','yes_no','date'].includes(type)) return res.status(400).json({ success: false, message: 'Enter a question (up to 1,000 characters) and choose a supported answer type.' });
+    const rawOptions: unknown[] = Array.isArray(req.body.options) ? req.body.options : [];
+    const options: string[] = [...new Set(rawOptions.map(option => String(option).trim()).filter(option => option.length > 0))];
+    const supportedTypes = ['short_text','long_text','yes_no','date','dropdown','single_choice','multiple_choice','rating','acknowledgement','number'];
+    if (!question || question.length > 1000 || !supportedTypes.includes(type)) return res.status(400).json({ success: false, message: 'Enter a question (up to 1,000 characters) and choose a supported answer type.' });
+    if (choiceTypes.includes(type) && (options.length < 2 || options.length > 30 || options.some(option => option.length > 200))) return res.status(400).json({ success: false, message: 'Choice questions need 2 to 30 non-empty options, each no longer than 200 characters.' });
     const [result] = await pool.execute(
-      `INSERT INTO offboarding_questions (question_text,response_type,is_required,is_active,sort_order,created_by) VALUES (?,?,?,?,?,?)`,
-      [question, type, req.body.is_required === false ? 0 : 1, 1, Number(req.body.sort_order) || 0, userId(req)]
+      `INSERT INTO offboarding_questions (question_text,response_type,options_json,is_required,is_active,sort_order,created_by) VALUES (?,?,?,?,?,?,?)`,
+      [question, type, choiceTypes.includes(type) ? JSON.stringify(options) : null, req.body.is_required === false ? 0 : 1, 1, Number(req.body.sort_order) || 0, userId(req)]
     ) as [any, any];
     return res.status(201).json({ success: true, data: { id: result.insertId } });
   } catch (error) { return sendError(res, error, 'Could not create question'); }

@@ -4352,3 +4352,13 @@ CREATE TABLE IF NOT EXISTS offboarding_answers (
   UNIQUE KEY uq_offboarding_answer (resignation_request_id, question_id),
   INDEX idx_offboarding_answer_request (resignation_request_id)
 );
+
+-- Migration 132: configurable dropdown options for exit questions.
+ALTER TABLE offboarding_questions
+  MODIFY COLUMN response_type ENUM('short_text','long_text','yes_no','date','dropdown') NOT NULL DEFAULT 'long_text',
+  ADD COLUMN IF NOT EXISTS options_json JSON NULL AFTER response_type;
+
+-- Migration 133: additional configurable exit questionnaire answer types.
+ALTER TABLE offboarding_questions
+  MODIFY COLUMN response_type ENUM('short_text','long_text','yes_no','date','dropdown','single_choice','multiple_choice','rating','acknowledgement','number') NOT NULL DEFAULT 'long_text',
+  ADD COLUMN IF NOT EXISTS options_json JSON NULL AFTER response_type;
